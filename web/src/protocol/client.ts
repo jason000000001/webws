@@ -1590,7 +1590,10 @@ export class WaClient {
 
   private async handleConversation(conv: any) {
     try {
-      await this.db.applyConversation(conv)
+      // Live chats.upsert/update events precede messages.upsert for the same
+      // message. Applying their per-message unreadCount here and then incrementing
+      // again in handleIncomingWA would double-count (one message showing unread=2).
+      await this.db.applyConversation(conv, { ignoreUnread: true })
     } catch (err) {
       console.warn('[client] applyConversation failed', err)
     }
@@ -1698,7 +1701,9 @@ export class WaClient {
     for (const conv of chats) {
       if (conv.lastMessage) {
         try {
-          await this.handleIncomingWA({ ...conv.lastMessage, messageTimestamp: conv.lastMessage.messageTimestamp || conv.lastMessageRecvTimestamp }, 'append')
+          // 'history' type: store the message without re-incrementing unread or
+          // firing live notification/growth counters (history sync already applied them).
+          await this.handleIncomingWA({ ...conv.lastMessage, messageTimestamp: conv.lastMessage.messageTimestamp || conv.lastMessageRecvTimestamp }, 'history')
         } catch {
           // ignore
         }

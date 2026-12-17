@@ -521,7 +521,7 @@ export class AppDatabase {
   }
 
   /** Apply a Baileys proto.IConversation chat record (history sync / chats.upsert / chats.update) */
-  async applyConversation(conv: any): Promise<ChatDTO | null> {
+  async applyConversation(conv: any, opts: { ignoreUnread?: boolean } = {}): Promise<ChatDTO | null> {
     if (!conv?.id) return null
     let jid = jidNormalize(conv.id)
     const type = chatTypeOf(jid)
@@ -534,7 +534,9 @@ export class AppDatabase {
     const patch: Partial<ChatDTO> = {}
     if (conv.name && (type === 'group' || type === 'newsletter' || !existing?.name)) patch.name = conv.name
     if (conv.notify) patch.notify = conv.notify
-    if (conv.unreadCount !== undefined && conv.unreadCount !== null) {
+    // Live chats.update carries a per-message unreadCount (always 1–2), not the
+    // cumulative local unread badge, so callers handling live events ignore it.
+    if (!opts.ignoreUnread && conv.unreadCount !== undefined && conv.unreadCount !== null) {
       patch.unread = Number(conv.unreadCount) || 0
     }
     if (conv.pinned !== undefined) patch.pinned = !!conv.pinned
