@@ -4,7 +4,7 @@
 // account that is currently open in the UI.
 
 import { STORES, getAccountIdb, type IdbDatabase } from './idb'
-import { formatPhone, jidNormalize, jidToPhone, previewText } from './normalize'
+import { formatPhone, jidNormalize, jidToPhone, parseIncoming, previewText } from './normalize'
 import type { ChatDTO, ChatGroupDTO, ChatType, ContactDTO, GroupDTO, MessageDTO, StatusGroup } from './types'
 
 export type DbEvent =
@@ -82,6 +82,100 @@ export class AppDatabase {
     if (Array.isArray(viewed)) this.statusViewed = new Set(viewed)
     this.loaded = true
     await this.mergeAllLidChats()
+    await this.migrateStubSystemTexts()
+  }
+
+  /** Resolve a participant JID/phone inside a chat to a display name (for stored group-event stubs). */
+  private resolveStubName(chatJid: string, jid?: string, phone?: string): string {
+    const group = chatJid.endsWith('@g.us') ? this.groups.get(chatJid) : undefined
+    const norm = jidNormalize(jid || '')
+    const candidates: string[] = []
+    if (norm) candidates.push(norm)
+    if (phone) {
+      const pn = `${phone}@s.whatsapp.net`
+      if (!candidates.includes(pn)) candidates.push(pn)
+    }
+    if (group) {
+      const p = group.participants.find(
+        (pt) => (pt.jid && candidates.includes(pt.jid)) || (pt.lid && candidates.includes(pt.lid)) || (phone && pt.phone === phone),
+      )
+      if (p) {
+        const contact = this.getContact(p.jid) || (p.lid ? this.getContact(p.lid) : undefined)
+        const name = p.name || p.notify || contact?.name || contact?.notify || contact?.username || contact?.verifiedName || ''
+        if (name.trim()) return name.trim()
+      }
+    }
+    for (const c of candidates) {
+      const contact = this.getContact(c)
+      const name = contact?.name || contact?.notify || contact?.username || contact?.verifiedName || ''
+      if (name.trim()) return name.trim()
+    }
+    if (norm.endsWith('@lid')) {
+      const c = this.findContactByLidOrPhone(norm)
+      const name = c?.name || c?.notify || c?.username || c?.verifiedName || ''
+      if (name.trim()) return name.trim()
+    }
+    return ''
+  }
+
+  /** Re-derive group-event/system stub text from the stored raw event (JSON participant params etc.). */
+  private refreshStubSystemText(m: MessageDTO): string | null {
+    if (m.content?.type !== 'system' || !m.raw?.messageStubType) return null
+    try {
+      const parsed = parseIncoming(m.raw, {
+        resolveName: (jid, phone) => this.resolveStubName(m.chatJid, jid, phone),
+      })
+      if ((parsed.action === 'system' || parsed.action === 'message') && parsed.content?.systemText) {
+        return parsed.content.systemText
+      }
+    } catch {
+      // keep stored text
+    }
+    return null
+  }
+
+  /**
+   * One-time migration: older builds stored group-event stubs with raw JSON
+   * participant params (e.g. `+{"id"} added`). Recompute their localized text
+   * and refresh chat previews so existing chats stop showing garbled previews.
+   */
+  private async migrateStubSystemTexts() {
+    try {
+      const ver = await this.idb.get<number>(STORES.kv, 'stubSystemTextV2')
+      if (ver === 2) return
+      const updates: MessageDTO[] = []
+      const latestByChat = new Map<string, MessageDTO>()
+      await this.idb.scan<MessageDTO>(STORES.messages, (m) => {
+        if (!m || m.content?.type !== 'system') return
+        const newText = this.refreshStubSystemText(m)
+        if (!newText || newText === m.text) return
+        const updated: MessageDTO = {
+          ...m,
+          content: { ...m.content, systemText: newText },
+          text: newText,
+        }
+        updates.push(updated)
+        const cur = latestByChat.get(m.chatJid)
+        if (!cur || m.ts >= cur.ts) latestByChat.set(m.chatJid, updated)
+      })
+      if (updates.length) await this.idb.bulkPut(STORES.messages, updates)
+      for (const [chatJid, latest] of latestByChat) {
+        const chat = this.chats.get(chatJid)
+        if (!chat) continue
+        if (chat.lastMsgType === 'system' && latest.ts >= (chat.lastMsgAt || 0)) {
+          chat.lastMsgText = latest.text
+          await this.idb.put(STORES.chats, chat)
+          this.emit({ type: 'chat', chat })
+        }
+      }
+      await this.idb.put(STORES.kv, 2, 'stubSystemTextV2')
+    } catch (err) {
+      console.warn('[db] stub system text migration failed', err)
+    }
+  }
+
+  disposeCache() {
+    this.msgCache.clear()
   }
 
   /** Heal chats left under `@lid` keys by earlier builds by folding them into known PN chats. */
