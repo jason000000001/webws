@@ -1,0 +1,612 @@
+// Multi-account manager: stores the account registry, runs one WaClient (and
+// one isolated IndexedDB database) per WhatsApp account, and coordinates
+// pairing, auto-connect, logout, removal and unread bookkeeping.
+
+import { WaClient, setActiveClient } from './client'
+import { dropAccountDb, getAccountDb, setActiveAppDb } from './db'
+import { forgetAccountIdb, getAccountIdb, getRegistryIdb } from './idb'
+import { jidNormalize, jidUser } from './normalize'
+import type { ConnectionCloseInfo, ConnectionSnapshot, MeInfo, MessageDTO } from './types'
+
+export interface AccountRecord {
+  id: string
+  name?: string
+  phone?: string
+  jid?: string
+  lid?: string
+  avatar?: string | null
+  /** Local user-defined remark for this account/device (shown as "昵称（备注）"). */
+  remark?: string
+  addedAt: number
+  lastConnectedAt?: number
+  loggedOut?: boolean
+}
+
+export interface AccountView extends AccountRecord {
+  status: ConnectionSnapshot['status']
+  error?: string | null
+  closeInfo?: ConnectionCloseInfo | null
+  syncing?: boolean
+  unread: number
+}
+
+function randomHex(bytes: number): string {
+  const arr = new Uint8Array(bytes)
+  crypto.getRandomValues(arr)
+  let s = ''
+  for (const b of arr) s += b.toString(16).padStart(2, '0')
+  return s
+}
+
+class AccountManager {
+  private records = new Map<string, AccountRecord>()
+  private clients = new Map<string, WaClient>()
+  private snapshots = new Map<string, ConnectionSnapshot>()
+  private changeListeners = new Set<() => void>()
+  private notifyListeners = new Set<(ev: { accountId: string; message: MessageDTO }) => void>()
+  private emitTimer: any = null
+  private initialized = false
+
+  async init() {
+    if (this.initialized) return
+    this.initialized = true
+    // Remove the legacy single-account database from earlier versions (best effort)
+    try {
+      indexedDB.deleteDatabase('webws')
+    } catch {
+      // ignore
+    }
+    try {
+      const reg = getRegistryIdb()
+      const list = await reg.getAll<AccountRecord>('accounts')
+      for (const r of list) {
+        if (r?.id) {
+          // older versions stored `+phone` as a placeholder name — treat as unnamed
+          if (r.name && r.phone && r.name === `+${r.phone}`) r.name = undefined
+          this.records.set(r.id, r)
+        }
+      }
+    } catch (err) {
+      console.error('[accounts] failed to load registry', err)
+    }
+    this.scheduleEmit()
+    // Auto-connect every stored account that still has a session
+    for (const r of [...this.records.values()]) {
+      if (!r.loggedOut) {
+        void this.connectAccount(r.id).catch((err) => console.warn('[accounts] auto-connect failed', r.id, err))
+      }
+    }
+  }
+
+  /** Subscribe to account list/status changes */
+  onChange(fn: () => void): () => void {
+    this.changeListeners.add(fn)
+    return () => this.changeListeners.delete(fn)
+  }
+
+  /** Subscribe to incoming-message notifications from ALL accounts */
+  onNotify(fn: (ev: { accountId: string; message: MessageDTO }) => void): () => void {
+    this.notifyListeners.add(fn)
+    return () => this.notifyListeners.delete(fn)
+  }
+
+  private scheduleEmit() {
+    if (this.emitTimer) return
+    this.emitTimer = setTimeout(() => {
+      this.emitTimer = null
+      for (const fn of this.changeListeners) {
+        try {
+          fn()
+        } catch (err) {
+          console.error('[accounts] listener error', err)
+        }
+      }
+    }, 60)
+  }
+
+  listRecords(): AccountRecord[] {
+    return [...this.records.values()].sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0))
+  }
+
+  listViews(): AccountView[] {
+    const list: AccountView[] = []
+    for (const rec of this.listRecords()) {
+      const client = this.clients.get(rec.id)
+      const snap = client?.getSnapshot() || this.snapshots.get(rec.id)
+      let unread = 0
+      try {
+        unread = client?.db.totalUnread() || 0
+      } catch {
+        unread = 0
+      }
+      list.push({
+        ...rec,
+        status: snap?.status || (rec.loggedOut ? 'logged_out' : 'idle'),
+        error: snap?.error || null,
+        closeInfo: snap?.closeInfo || null,
+        syncing: !!snap?.sync?.active,
+        unread,
+      })
+    }
+    return list
+  }
+
+  getSnapshot(accountId: string): ConnectionSnapshot | undefined {
+    return this.clients.get(accountId)?.getSnapshot() || this.snapshots.get(accountId)
+  }
+
+  getClient(accountId: string): WaClient | null {
+    return this.clients.get(accountId) || null
+  }
+
+  getRecord(accountId: string): AccountRecord | undefined {
+    return this.records.get(accountId)
+  }
+
+  private async saveRecord(rec: AccountRecord) {
+    this.records.set(rec.id, rec)
+    try {
+      await getRegistryIdb().put('accounts', rec)
+    } catch (err) {
+      console.error('[accounts] failed to save record', err)
+    }
+    this.scheduleEmit()
+  }
+
+  /** Set (or clear) the local remark for an account/device. */
+  async setAccountRemark(accountId: string, remark: string): Promise<void> {
+    const rec = this.records.get(accountId)
+    if (!rec) return
+    const clean = String(remark ?? '').replace(/\s+/g, ' ').trim().slice(0, 60)
+    await this.saveRecord({ ...rec, remark: clean || undefined })
+  }
+
+  private ensureClient(accountId: string): WaClient {
+    let c = this.clients.get(accountId)
+    if (c) return c
+    const appDb = getAccountDb(accountId)
+    c = new WaClient(accountId, appDb)
+    this.clients.set(accountId, c)
+    this.wireClient(accountId, c)
+    return c
+  }
+
+  private wireClient(accountId: string, client: WaClient) {
+    client.on('state', (snap) => {
+      this.snapshots.set(accountId, snap)
+      const rec = this.records.get(accountId)
+      if (snap.status === 'connected' && snap.me) {
+        const base: AccountRecord = rec ? { ...rec } : { id: accountId, addedAt: Date.now() }
+        const me: MeInfo = snap.me
+        const realName = me.name && me.name !== '~' ? me.name : undefined
+        const phone = me.phone || base.phone
+        const phonePlaceholder = phone ? `+${phone}` : undefined
+        const prevReal = base.name && base.name !== phonePlaceholder ? base.name : undefined
+        base.name = realName || prevReal
+        base.phone = phone || base.phone
+        base.jid = me.jid
+        base.lid = me.lid
+        if (me.avatar !== undefined) base.avatar = me.avatar
+        base.lastConnectedAt = Date.now()
+        base.loggedOut = false
+        void this.saveRecord(base)
+      } else if (snap.status === 'logged_out' && rec && !rec.loggedOut) {
+        void this.saveRecord({ ...rec, loggedOut: true })
+      }
+      this.scheduleEmit()
+    })
+    client.on('notify', (message) => {
+      for (const h of this.notifyListeners) {
+        try {
+          h({ accountId, message })
+        } catch {
+          // ignore
+        }
+      }
+    })
+    client.db.on((ev) => {
+      if (ev.type === 'chat' || ev.type === 'chat:delete' || ev.type === 'refresh' || ev.type === 'messages:clear' || ev.type === 'meta') {
+        this.scheduleEmit()
+      }
+    })
+  }
+
+  /** Load auth state of an existing account and connect (idempotent) */
+  async connectAccount(accountId: string) {
+    const client = this.ensureClient(accountId)
+    await client.init()
+    this.scheduleEmit()
+  }
+
+  /**
+   * Start a pairing session. With no accountId a brand-new account is created;
+   * with accountId (reauth) an existing / logged-out account is re-linked.
+   */
+  async startPairing(opts: { accountId?: string } = {}): Promise<{ accountId: string; client: WaClient }> {
+    const accountId = opts.accountId || `acc_${randomHex(8)}`
+    const prev = this.clients.get(accountId)
+    if (prev) {
+      prev.dispose()
+      this.clients.delete(accountId)
+    }
+    const client = this.ensureClient(accountId)
+    await client.init()
+    if (client.getSnapshot().status !== 'connected') {
+      await client.connect()
+    }
+    this.scheduleEmit()
+    return { accountId, client }
+  }
+
+  /** Abort a pairing attempt that hasn't completed; removes brand-new accounts */
+  async cancelPairing(accountId: string, isNew: boolean) {
+    const c = this.clients.get(accountId)
+    if (c) {
+      c.dispose()
+      this.clients.delete(accountId)
+      this.snapshots.delete(accountId)
+    }
+    if (isNew && !this.records.has(accountId)) {
+      dropAccountDb(accountId)
+      try {
+        const idb = getAccountIdb(accountId)
+        await idb.destroy()
+      } catch {
+        // ignore
+      }
+      forgetAccountIdb(accountId)
+    }
+    this.scheduleEmit()
+  }
+
+  /** Log out an account (unlinks device, clears its local chats) but keeps the record for re-pairing */
+  async logoutAccount(accountId: string) {
+    try {
+      const client = this.clients.get(accountId) || this.ensureClient(accountId)
+      await client.logout()
+    } catch (err) {
+      console.warn('[accounts] logout failed', err)
+    }
+    const rec = this.records.get(accountId)
+    if (rec && !rec.loggedOut) await this.saveRecord({ ...rec, loggedOut: true })
+    this.scheduleEmit()
+  }
+
+  /** Log out and delete the account and its local database */
+  async removeAccount(accountId: string) {
+    const c = this.clients.get(accountId)
+    try {
+      if (c) await c.logout()
+    } catch {
+      // ignore
+    }
+    try {
+      c?.dispose()
+    } catch {
+      // ignore
+    }
+    this.clients.delete(accountId)
+    this.snapshots.delete(accountId)
+    this.records.delete(accountId)
+    try {
+      await getRegistryIdb().delete('accounts', accountId)
+    } catch {
+      // ignore
+    }
+    dropAccountDb(accountId)
+    try {
+      const idb = getAccountIdb(accountId)
+      await idb.destroy()
+    } catch {
+      // ignore
+    }
+    forgetAccountIdb(accountId)
+    this.scheduleEmit()
+  }
+
+  async reconnect(accountId: string) {
+    const c = this.clients.get(accountId)
+    if (!c) {
+      await this.connectAccount(accountId)
+      return
+    }
+    await c.restart()
+  }
+
+  // ------------------------------------------------------------------ import / export
+  /**
+   * Export one account (credentials, keys, profile + contacts/groups/chat-list
+   * metadata — NO messages) as a JSON payload formatted as plain text, to be
+   * saved as `<phone>.txt` and re-imported on another browser to restore login.
+   */
+  async exportAccount(accountId: string): Promise<{ filename: string; text: string }> {
+    const rec = this.records.get(accountId)
+    if (!rec) throw new Error('账号不存在')
+    const client = this.clients.get(accountId)
+    try {
+      client?.flushAuth()
+    } catch {
+      // ignore
+    }
+    // allow queued auth writes to hit IndexedDB
+    await new Promise((r) => setTimeout(r, 150))
+    const idb = getAccountIdb(accountId)
+    const keys = await idb.getAllKeys('auth')
+    const vals = await idb.getAll<string>('auth')
+    const auth: Record<string, string> = {}
+    for (let i = 0; i < keys.length; i++) {
+      const k = String(keys[i])
+      const v = vals[i]
+      if (typeof v === 'string') auth[k] = v
+      else if (v !== undefined) auth[k] = JSON.stringify(v)
+    }
+    if (!auth['creds']) throw new Error('账号尚未登录或凭据尚未保存')
+    let contacts: any[] = []
+    let groups: any[] = []
+    let chats: any[] = []
+    if (client) {
+      contacts = client.db.allContacts()
+      groups = client.db.allGroups()
+      chats = client.db.allChats()
+    } else {
+      try {
+        const db = await idb.open()
+        const dump = (store: string) =>
+          new Promise<any[]>((resolve) => {
+            try {
+              const req = db.transaction(store, 'readonly').objectStore(store).getAll()
+              req.onsuccess = () => resolve(req.result || [])
+              req.onerror = () => resolve([])
+            } catch {
+              resolve([])
+            }
+          })
+        contacts = await dump('contacts')
+        groups = await dump('groups')
+        chats = await dump('chats')
+      } catch {
+        // ignore
+      }
+    }
+    const snapMe = client?.getSnapshot().me || null
+    const phone = String(rec.phone || (rec.jid ? jidUser(rec.jid) : '') || '').replace(/\D/g, '')
+    const payload = {
+      format: 'webws-account-backup',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      account: {
+        name: rec.name || undefined,
+        remark: rec.remark || undefined,
+        phone: phone || undefined,
+        jid: rec.jid || snapMe?.jid,
+        lid: rec.lid || snapMe?.lid,
+        avatar: rec.avatar ?? snapMe?.avatar ?? undefined,
+        addedAt: rec.addedAt || Date.now(),
+        lastConnectedAt: rec.lastConnectedAt,
+      },
+      me: snapMe || undefined,
+      auth,
+      contacts: (contacts || []).filter((c) => c && c.jid),
+      groups: (groups || []).filter((g) => g && g.jid),
+      chats: (chats || [])
+        .filter((c) => c && c.jid && c.type !== 'status' && c.type !== 'broadcast')
+        .map((c) => ({ ...c, pinnedMessage: c.pinnedMessage || undefined })),
+    }
+    const filename = `${phone || rec.name?.replace(/[\\/:*?"<>|]/g, '_') || 'account'}.txt`
+    return { filename, text: JSON.stringify(payload, null, 2) }
+  }
+
+  /**
+   * Import an exported account .txt payload, restore its credentials/metadata
+   * into IndexedDB and reconnect automatically.
+   */
+  async importAccount(rawText: string): Promise<{ accountId: string; existed: boolean; phone?: string; name?: string }> {
+    let data: any
+    try {
+      data = JSON.parse(String(rawText || '').replace(/^\uFEFF/, ''))
+    } catch {
+      throw new Error('文件格式错误：不是有效的账号导出文件')
+    }
+    if (!data || data.format !== 'webws-account-backup' || !data.auth || typeof data.auth !== 'object') {
+      throw new Error('文件格式错误：缺少账号数据')
+    }
+    const authMap: Record<string, string> = {}
+    for (const [k, v] of Object.entries(data.auth)) {
+      if (typeof v === 'string') authMap[k] = v
+      else if (v !== undefined && v !== null) authMap[k] = JSON.stringify(v)
+    }
+    if (!authMap['creds']) throw new Error('导出文件缺少登录凭据（creds）')
+    let creds: any = null
+    try {
+      creds = JSON.parse(authMap['creds'])
+    } catch {
+      creds = null
+    }
+    const accMeta = data.account || {}
+    const meMeta = data.me || {}
+    const jid = jidNormalize(accMeta.jid || meMeta.jid || creds?.me?.id || '')
+    const lid = jidNormalize(accMeta.lid || meMeta.lid || creds?.me?.lid || '') || undefined
+    const phone = String(accMeta.phone || meMeta.phone || (jid ? jidUser(jid) : '') || '').replace(/\D/g, '')
+
+    // Reuse existing account record when importing the same number again
+    let existing: AccountRecord | undefined
+    for (const r of this.records.values()) {
+      if (jid && r.jid && jidNormalize(r.jid) === jid) {
+        existing = r
+        break
+      }
+      if (lid && r.lid && jidNormalize(r.lid) === lid) {
+        existing = r
+        break
+      }
+      if (phone && r.phone && String(r.phone).replace(/\D/g, '') === phone) {
+        existing = r
+        break
+      }
+    }
+    const accountId = existing?.id || `acc_${randomHex(8)}`
+
+    // Stop any running client for this account and drop cached DB objects
+    const prev = this.clients.get(accountId)
+    if (prev) {
+      try {
+        prev.dispose()
+      } catch {
+        // ignore
+      }
+      this.clients.delete(accountId)
+      this.snapshots.delete(accountId)
+    }
+    dropAccountDb(accountId)
+    forgetAccountIdb(accountId)
+
+    const idb = getAccountIdb(accountId)
+    const db = await idb.open()
+
+    // Restore auth store (credentials + signal/app-state keys)
+    await new Promise<void>((resolve, reject) => {
+      try {
+        const tx = db.transaction('auth', 'readwrite')
+        const os = tx.objectStore('auth')
+        os.clear()
+        for (const [k, v] of Object.entries(authMap)) os.put(v, k)
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error || new Error('写入认证数据失败'))
+        tx.onabort = () => reject(tx.error || new Error('写入认证数据失败'))
+      } catch (err) {
+        reject(err)
+      }
+    })
+
+    const overwriteStore = async (store: string, rows: any[]) => {
+      if (!Array.isArray(rows) || !rows.length) return
+      await new Promise<void>((resolve) => {
+        try {
+          const tx = db.transaction(store, 'readwrite')
+          const os = tx.objectStore(store)
+          os.clear()
+          for (const row of rows) {
+            try {
+              os.put(row)
+            } catch {
+              // skip malformed row
+            }
+          }
+          tx.oncomplete = () => resolve()
+          tx.onerror = () => resolve()
+          tx.onabort = () => resolve()
+        } catch {
+          resolve()
+        }
+      })
+    }
+    await overwriteStore('contacts', data.contacts)
+    await overwriteStore('groups', data.groups)
+    await overwriteStore('chats', data.chats)
+
+    const rawName = creds?.me?.name && creds.me.name !== '~' ? creds.me.name : undefined
+    const me: MeInfo = {
+      jid: jid || jidNormalize(creds?.me?.id || ''),
+      lid: lid || (creds?.me?.lid ? jidNormalize(creds.me.lid) : undefined),
+      name: accMeta.name || meMeta.name || rawName,
+      phone: phone || undefined,
+      avatar: accMeta.avatar ?? meMeta.avatar ?? undefined,
+      status: meMeta.status,
+    }
+    if (me.jid) {
+      try {
+        await new Promise<void>((resolve) => {
+          try {
+            const tx = db.transaction('kv', 'readwrite')
+            tx.objectStore('kv').put(me, 'me')
+            tx.oncomplete = () => resolve()
+            tx.onerror = () => resolve()
+            tx.onabort = () => resolve()
+          } catch {
+            resolve()
+          }
+        })
+      } catch {
+        // ignore
+      }
+    }
+
+    const rec: AccountRecord = {
+      ...(existing || {}),
+      id: accountId,
+      name: accMeta.name || existing?.name || me.name,
+      remark: accMeta.remark || existing?.remark,
+      phone: phone || existing?.phone,
+      jid: me.jid || existing?.jid,
+      lid: me.lid || existing?.lid,
+      avatar: accMeta.avatar ?? me.avatar ?? existing?.avatar ?? null,
+      addedAt: accMeta.addedAt || existing?.addedAt || Date.now(),
+      lastConnectedAt: existing?.lastConnectedAt,
+      loggedOut: false,
+    }
+    if (rec.name && rec.phone && rec.name === `+${rec.phone}`) rec.name = undefined
+    await this.saveRecord(rec)
+
+    // Reconnect with restored credentials (recovers login state without QR)
+    try {
+      await this.connectAccount(accountId)
+    } catch (err) {
+      console.warn('[accounts] imported account connect failed', err)
+    }
+    this.scheduleEmit()
+    return { accountId, existed: !!existing, phone: rec.phone, name: rec.name }
+  }
+
+  /** Skip reconnect backoff for every account that is currently waiting to reconnect. */
+  resumeAll() {
+    for (const c of this.clients.values()) {
+      try {
+        c.resume()
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  /**
+   * Close all sockets and forget the in-memory clients (database records stay
+   * intact). Used when another tab takes over the connection.
+   */
+  releaseAll() {
+    for (const [id, c] of [...this.clients]) {
+      try {
+        c.dispose()
+      } catch {
+        // ignore
+      }
+      this.clients.delete(id)
+      this.snapshots.delete(id)
+    }
+    this.deactivate()
+    this.scheduleEmit()
+  }
+
+  /** Point the UI-wide `wa`/`db` proxies at this account */
+  activate(accountId: string | null) {
+    if (!accountId) {
+      setActiveClient(null)
+      setActiveAppDb(null)
+      return
+    }
+    const c = this.clients.get(accountId)
+    if (c) {
+      setActiveClient(c)
+      setActiveAppDb(c.db)
+    } else {
+      setActiveClient(null)
+      setActiveAppDb(null)
+    }
+  }
+
+  deactivate() {
+    setActiveClient(null)
+    setActiveAppDb(null)
+  }
+}
+
+export const accounts = new AccountManager()

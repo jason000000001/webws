@@ -1,0 +1,20 @@
+# dependencies
+node_modules/
+**/node_modules/
+
+# build outputs
+dist/
+**/dist/
+*.tsbuildinfo
+.vite/
+
+# local secrets / server ssh helper password file
+.askpass.sh
+.env
+.env.*
+
+# logs & OS files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db

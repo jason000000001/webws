@@ -1,0 +1,335 @@
+import React, { useEffect, useRef, useState } from 'react'
+import {
+  Plus,
+  Smartphone,
+  Settings as SettingsIcon,
+  Sun,
+  Moon,
+  MessageCircle,
+  Pencil,
+  QrCode,
+  Users,
+} from 'lucide-react'
+import { useUi } from '../state/store'
+import { accounts, type AccountView } from '../protocol/accounts'
+import { formatPhone } from '../protocol/normalize'
+import { Avatar, cn, formatFullTime } from './common'
+import { accountNickname, accountStatusInfo, accountTitle, toneText } from './AccountManager'
+
+interface HoverState {
+  accountId: string
+  top: number
+}
+
+const RAIL_WIDTH = 220
+
+/** Left sidebar: account switcher with avatar + nickname (remark) visible for every account. */
+export function AccountRail() {
+  const view = useUi((s) => s.view)
+  const activeAccountId = useUi((s) => s.activeAccountId)
+  const selectedAccountId = useUi((s) => s.selectedAccountId)
+  const accountsList = useUi((s) => s.accounts)
+  const theme = useUi((s) => s.theme)
+  const setTheme = useUi((s) => s.setTheme)
+  const setModal = useUi((s) => s.setModal)
+  const openAccountChats = useUi((s) => s.openAccountChats)
+  const backToAccounts = useUi((s) => s.backToAccounts)
+  const toast = useUi((s) => s.toast)
+
+  const [hover, setHover] = useState<HoverState | null>(null)
+  const showTimer = useRef<any>(null)
+  const hideTimer = useRef<any>(null)
+
+  useEffect(() => {
+    return () => {
+      if (showTimer.current) clearTimeout(showTimer.current)
+      if (hideTimer.current) clearTimeout(hideTimer.current)
+    }
+  }, [])
+
+  // Close the card if the account disappears
+  useEffect(() => {
+    if (hover && !accountsList.some((a) => a.id === hover.accountId)) setHover(null)
+  }, [accountsList, hover])
+
+  const cancelHide = () => {
+    if (hideTimer.current) {
+      clearTimeout(hideTimer.current)
+      hideTimer.current = null
+    }
+  }
+
+  const scheduleHide = () => {
+    cancelHide()
+    hideTimer.current = setTimeout(() => setHover(null), 200)
+  }
+
+  const scheduleShow = (accountId: string, el: HTMLElement) => {
+    if (showTimer.current) clearTimeout(showTimer.current)
+    cancelHide()
+    showTimer.current = setTimeout(() => {
+      const rect = el.getBoundingClientRect()
+      const cardHeight = 420
+      const top = Math.min(Math.max(rect.top - 10, 8), Math.max(8, window.innerHeight - cardHeight - 8))
+      setHover({ accountId, top })
+    }, 120)
+  }
+
+  const onAccountClick = (a: AccountView) => {
+    if (showTimer.current) clearTimeout(showTimer.current)
+    setHover(null)
+    if (a.loggedOut || a.status === 'logged_out') {
+      setModal({ type: 'addAccount', accountId: a.id })
+    } else {
+      void openAccountChats(a.id)
+    }
+  }
+
+  const hoverAccount = hover ? accountsList.find((a) => a.id === hover.accountId) || null : null
+
+  const editAccountRemark = async (a: AccountView) => {
+    const raw = prompt(`编辑账号备注（${a.name || formatPhone(a.phone || '') || a.id}）`, a.remark || '')
+    if (raw === null) return
+    if (raw.trim() === (a.remark || '')) return
+    await accounts.setAccountRemark(a.id, raw)
+    toast(raw.trim() ? '账号备注已更新' : '已清除账号备注', 'success')
+  }
+
+  return (
+    <nav
+      className="relative hidden h-full shrink-0 flex-col border-r border-[var(--border-color)] bg-[var(--bg-panel)] sm:flex"
+      style={{ width: RAIL_WIDTH }}
+      aria-label="账号列表"
+    >
+      {/* Top header + add account */}
+      <div className="shrink-0 px-3 pb-2 pt-3">
+        <div className="mb-2 flex items-center justify-between gap-2 px-1">
+          <span className="text-[10.5px] font-medium uppercase tracking-[0.18em] text-[var(--text-muted)]">Accounts</span>
+          <span className="text-[11px] text-[var(--text-muted)]">{accountsList.length} 个账号</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setModal({ type: 'addAccount' })}
+          title="添加 WhatsApp 账号（扫码配对）"
+          aria-label="添加账号"
+          className="flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] text-[13px] font-medium text-white shadow-md transition hover:brightness-110"
+        >
+          <Plus size={18} /> 添加账号
+        </button>
+      </div>
+
+      <div className="mx-3 mb-1 h-px shrink-0 bg-[var(--border-color)]" />
+
+      {/* Account list with avatar + nickname (remark) */}
+      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-2 py-1.5" onScroll={() => setHover(null)}>
+        {accountsList.length === 0 && (
+          <div className="mt-6 flex flex-col items-center gap-2 px-3 text-center text-[var(--text-muted)]">
+            <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--bg-hover)]">
+              <Users size={20} className="opacity-70" />
+            </span>
+            <span className="text-[12px] leading-relaxed">还没有账号，点击上方「添加账号」扫码配对</span>
+          </div>
+        )}
+        <div className="space-y-1">
+          {accountsList.map((a) => {
+            const active = view === 'chats' && activeAccountId === a.id
+            const selected = view === 'accounts' && selectedAccountId === a.id
+            const loggedOut = a.loggedOut || a.status === 'logged_out'
+            const info = accountStatusInfo(a)
+            const title = accountTitle(a)
+            const nick = accountNickname(a)
+            return (
+              <div
+                key={a.id}
+                className="relative"
+                onMouseEnter={(e) => scheduleShow(a.id, e.currentTarget as HTMLElement)}
+                onMouseLeave={scheduleHide}
+              >
+                <button
+                  type="button"
+                  onClick={() => onAccountClick(a)}
+                  title={title}
+                  aria-label={title}
+                  className={cn(
+                    'flex w-full items-center gap-2.5 rounded-xl border px-2.5 py-2 text-left transition-colors',
+                    active
+                      ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)]'
+                      : selected
+                        ? 'border-[var(--border-strong)] bg-[var(--bg-active)]'
+                        : 'border-transparent hover:bg-[var(--bg-hover)]',
+                    loggedOut && 'opacity-65',
+                  )}
+                >
+                  <span className="relative shrink-0">
+                    <Avatar jid={a.jid || a.id} name={nick} url={a.avatar || undefined} size={38} />
+                    <span
+                      className={cn('absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-[var(--bg-panel)]', info.dot)}
+                      title={info.label}
+                    />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[13px] font-medium leading-tight text-[var(--text-primary)]">{title}</span>
+                    <span className="mt-1 flex min-w-0 items-center gap-1 text-[11px] leading-tight">
+                      <span className={cn('truncate', toneText[info.tone])}>{info.label}</span>
+                      {a.phone && formatPhone(a.phone) !== title && (
+                        <span className="truncate text-[var(--text-muted)]">· {formatPhone(a.phone)}</span>
+                      )}
+                    </span>
+                  </span>
+                  {a.unread > 0 && (
+                    <span className="flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--accent)] px-1.5 text-[10px] font-semibold leading-none text-white">
+                      {a.unread > 99 ? '99+' : a.unread}
+                    </span>
+                  )}
+                </button>
+              </div>
+            )
+          })}
+        </div>
+      </div>
+
+      {/* Bottom utilities */}
+      <div className="shrink-0 space-y-1 border-t border-[var(--border-color)] p-2">
+        <button
+          type="button"
+          onClick={() => backToAccounts()}
+          title="账号管理"
+          aria-label="账号管理"
+          className={cn(
+            'flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-[12.5px] font-medium transition-colors',
+            view === 'accounts' ? 'bg-[var(--accent-soft)] text-[var(--accent-2)]' : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',
+          )}
+        >
+          <Smartphone size={17} /> 账号管理
+        </button>
+        <button
+          type="button"
+          onClick={() => setModal({ type: 'settings' })}
+          title="设置"
+          aria-label="设置"
+          className="flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-[12.5px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        >
+          <SettingsIcon size={17} /> 设置
+        </button>
+        <button
+          type="button"
+          onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+          title={theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
+          aria-label="切换主题"
+          className="flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-[12.5px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        >
+          {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />} {theme === 'dark' ? '浅色主题' : '深色主题'}
+        </button>
+      </div>
+
+      {/* Hover profile card */}
+      {hover && hoverAccount && (
+        <div
+          className="fixed z-50 w-[280px] rounded-2xl border border-[var(--border-color)] bg-[var(--bg-panel)] p-4 shadow-2xl"
+          style={{ left: RAIL_WIDTH + 8, top: hover.top }}
+          onMouseEnter={cancelHide}
+          onMouseLeave={scheduleHide}
+        >
+          <div className="flex items-start gap-3">
+            <Avatar
+              jid={hoverAccount.jid || hoverAccount.id}
+              name={hoverAccount.name || hoverAccount.phone || hoverAccount.id}
+              url={hoverAccount.avatar || undefined}
+              size={54}
+            />
+            <div className="min-w-0 flex-1">
+              <div className="break-words text-[15px] font-semibold leading-snug text-[var(--text-primary)]">{accountTitle(hoverAccount)}</div>
+              {hoverAccount.phone && formatPhone(hoverAccount.phone) !== accountTitle(hoverAccount) && (
+                <div className="mt-0.5 truncate text-[12.5px] text-[var(--text-secondary)]">{formatPhone(hoverAccount.phone)}</div>
+              )}
+              <div className={cn('mt-1.5 flex items-center gap-1.5 text-[12px] font-medium', toneText[accountStatusInfo(hoverAccount).tone])}>
+                <span className={cn('h-2 w-2 rounded-full', accountStatusInfo(hoverAccount).dot)} />
+                {accountStatusInfo(hoverAccount).label}
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-3 space-y-1.5 rounded-xl bg-[var(--bg-header)] px-3 py-2 text-[11.5px] text-[var(--text-secondary)]">
+            <div className="flex items-center justify-between gap-3">
+              <span className="shrink-0">昵称</span>
+              <span className={cn('truncate text-right text-[var(--text-primary)]', !hoverAccount.name && 'text-[var(--text-muted)]')}>
+                {hoverAccount.name || '未设置'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <span className="shrink-0">备注</span>
+              <span className="flex min-w-0 items-center justify-end gap-1.5">
+                <span className={cn('truncate text-right', hoverAccount.remark ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]')}>
+                  {hoverAccount.remark || '未设置'}
+                </span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    void editAccountRemark(hoverAccount)
+                  }}
+                  title="编辑账号备注"
+                  className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-[var(--border-strong)] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <Pencil size={11} />
+                </button>
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <span className="shrink-0">账号 ID</span>
+              <span className="truncate font-mono text-[11px] text-[var(--text-muted)]" title={hoverAccount.jid || ''}>
+                {hoverAccount.jid || '—'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <span>未读消息</span>
+              <span className={cn(hoverAccount.unread > 0 ? 'font-medium text-[var(--accent-2)]' : '')}>{hoverAccount.unread || 0}</span>
+            </div>
+            {hoverAccount.lastConnectedAt ? (
+              <div className="flex items-center justify-between gap-3">
+                <span>最近连接</span>
+                <span>{formatFullTime(Math.floor(hoverAccount.lastConnectedAt / 1000))}</span>
+              </div>
+            ) : null}
+          </div>
+
+          <div className="mt-3 flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setHover(null)
+                setModal({ type: 'profileEdit', accountId: hoverAccount.id })
+              }}
+              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 py-2 text-[12.5px] font-medium text-white transition hover:brightness-110"
+            >
+              <Pencil size={14} /> 修改资料
+            </button>
+            {hoverAccount.loggedOut || hoverAccount.status === 'logged_out' ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setHover(null)
+                  setModal({ type: 'addAccount', accountId: hoverAccount.id })
+                }}
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-[var(--border-strong)] px-3 py-2 text-[12.5px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+              >
+                <QrCode size={14} /> 重新扫码
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setHover(null)
+                  void openAccountChats(hoverAccount.id)
+                }}
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-[var(--border-strong)] px-3 py-2 text-[12.5px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+              >
+                <MessageCircle size={14} /> 进入聊天
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </nav>
+  )
+}

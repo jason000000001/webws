@@ -1,0 +1,186 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-app: #0b141a;
+  --bg-panel: #111b21;
+  --bg-header: #202c33;
+  --bg-input: #2a3942;
+  --bg-hover: #202c33;
+  --bg-active: #2a3942;
+  --bg-bubble-in: #202c33;
+  --bg-bubble-out: #005c4b;
+  --bg-bubble-sys: #182229;
+  --bg-modal: #222e35;
+  --bg-dropdown: #233138;
+  --bg-chat: #0b141a;
+  --text-primary: #e9edef;
+  --text-secondary: #8696a0;
+  --text-muted: #667781;
+  --text-bubble-meta: rgba(233, 237, 239, 0.6);
+  --text-bubble-out-meta: rgba(233, 237, 239, 0.65);
+  --border-color: rgba(134, 150, 160, 0.15);
+  --border-strong: rgba(134, 150, 160, 0.25);
+  --accent: #00a884;
+  --accent-2: #25d366;
+  --accent-soft: rgba(0, 168, 132, 0.15);
+  --icon: #aebac1;
+  --blue-tick: #53bdeb;
+  --danger: #f15c6d;
+  --link: #53bdeb;
+  --quote-bg: rgba(0, 0, 0, 0.18);
+  --quote-bar: #00a884;
+  --chat-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='260' height='260' viewBox='0 0 260 260'%3E%3Cg fill='none' stroke='%23ffffff' stroke-opacity='0.035' stroke-width='2'%3E%3Ccircle cx='40' cy='40' r='14'/%3E%3Crect x='110' y='20' width='26' height='26' rx='6' transform='rotate(18 123 33)'/%3E%3Cpath d='M200 30 q18 -14 30 4 q-10 22 -30 14 z'/%3E%3Cpath d='M30 120 l18 0 M39 111 l0 18'/%3E%3Ccircle cx='120' cy='130' r='20'/%3E%3Cpath d='M190 110 l24 20 l-24 20 z'/%3E%3Cpath d='M60 200 q14 -18 28 0 t28 0'/%3E%3Crect x='170' y='190' width='30' height='22' rx='11'/%3E%3Ccircle cx='230' cy='70' r='6'/%3E%3Ccircle cx='80' cy='70' r='5'/%3E%3Cpath d='M20 240 l16 -10 l16 10 l-16 10 z'/%3E%3C/g%3E%3C/svg%3E");
+  --login-bg: #0b141a;
+  --login-band: #00a884;
+  --login-card: #111b21;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --bg-app: #eef2ee;
+  --bg-panel: #ffffff;
+  --bg-header: #f7f9f7;
+  --bg-input: #f2f5f2;
+  --bg-hover: #f1f5f2;
+  --bg-active: #e6f2ec;
+  --bg-bubble-in: #ffffff;
+  --bg-bubble-out: #d9fdd3;
+  --bg-bubble-sys: #ffffff;
+  --bg-modal: #ffffff;
+  --bg-dropdown: #ffffff;
+  --bg-chat: #eef3ee;
+  --text-primary: #172622;
+  --text-secondary: #64756e;
+  --text-muted: #8ea099;
+  --text-bubble-meta: #64756e;
+  --text-bubble-out-meta: #566b63;
+  --border-color: rgba(23, 38, 34, 0.08);
+  --border-strong: rgba(23, 38, 34, 0.16);
+  --accent: #0f766e;
+  --accent-2: #0f766e;
+  --accent-soft: rgba(15, 118, 110, 0.1);
+  --icon: #5d7069;
+  --blue-tick: #2563eb;
+  --danger: #dc2626;
+  --link: #0f766e;
+  --quote-bg: rgba(15, 118, 110, 0.07);
+  --quote-bar: #0f766e;
+  --chat-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='260' height='260' viewBox='0 0 260 260'%3E%3Cg fill='none' stroke='%230f766e' stroke-opacity='0.05' stroke-width='2'%3E%3Ccircle cx='40' cy='40' r='14'/%3E%3Crect x='110' y='20' width='26' height='26' rx='6' transform='rotate(18 123 33)'/%3E%3Cpath d='M200 30 q18 -14 30 4 q-10 22 -30 14 z'/%3E%3Cpath d='M30 120 l18 0 M39 111 l0 18'/%3E%3Ccircle cx='120' cy='130' r='20'/%3E%3Cpath d='M190 110 l24 20 l-24 20 z'/%3E%3Cpath d='M60 200 q14 -18 28 0 t28 0'/%3E%3Crect x='170' y='190' width='30' height='22' rx='11'/%3E%3Ccircle cx='230' cy='70' r='6'/%3E%3Ccircle cx='80' cy='70' r='5'/%3E%3Cpath d='M20 240 l16 -10 l16 10 l-16 10 z'/%3E%3C/g%3E%3C/svg%3E");
+  --login-bg: #eef2ee;
+  --login-band: #0f766e;
+  --login-card: #ffffff;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  font-family: "Segoe UI", "Helvetica Neue", Helvetica, "PingFang SC", "Microsoft YaHei", Arial, sans-serif;
+  background: var(--bg-app);
+  color: var(--text-primary);
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+button {
+  cursor: pointer;
+}
+
+.chat-bg {
+  background-color: var(--bg-chat);
+  background-image: var(--chat-pattern);
+  background-size: 260px 260px;
+}
+
+/* Scrollbars */
+.scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(134, 150, 160, 0.35) transparent;
+}
+.scroll-thin::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.scroll-thin::-webkit-scrollbar-thumb {
+  background: rgba(134, 150, 160, 0.35);
+  border-radius: 3px;
+}
+.scroll-thin::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Message bubble tails */
+.bubble-out {
+  border-radius: 8px 0 8px 8px;
+}
+.bubble-in {
+  border-radius: 0 8px 8px 8px;
+}
+
+/* Subtle pulse for loading skeleton */
+@keyframes pulse-soft {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+.pulse-soft {
+  animation: pulse-soft 1.6s ease-in-out infinite;
+}
+
+/* QR / pairing */
+.qr-frame canvas {
+  display: block;
+  border-radius: 12px;
+}
+
+/* Typing dots */
+@keyframes typing-bounce {
+  0%, 80%, 100% { transform: translateY(0); opacity: 0.4; }
+  40% { transform: translateY(-3px); opacity: 1; }
+}
+.typing-dot {
+  animation: typing-bounce 1.2s infinite ease-in-out;
+}
+.typing-dot:nth-child(2) { animation-delay: 0.15s; }
+.typing-dot:nth-child(3) { animation-delay: 0.3s; }
+
+/* Status ring */
+.status-ring-unseen {
+  background: conic-gradient(from 180deg, #25d366, #00a884, #25d366);
+  padding: 2.5px;
+}
+.status-ring-seen {
+  background: rgba(134, 150, 160, 0.45);
+  padding: 2px;
+}
+
+/* Animated highlight for jumped-to message */
+@keyframes flash-msg {
+  0%, 100% { background-color: transparent; }
+  30%, 70% { background-color: rgba(0, 168, 132, 0.18); }
+}
+.flash-target {
+  animation: flash-msg 1.6s ease;
+}
+
+input[type="range"] {
+  accent-color: var(--accent);
+}
+
+textarea:focus,
+input:focus {
+  outline: none;
+}
+
+::selection {
+  background: rgba(0, 168, 132, 0.35);
+}

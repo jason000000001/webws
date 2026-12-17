@@ -1,0 +1,1015 @@
+// Local application database for a single WhatsApp account: chats, messages,
+// contacts, groups, status views. Each account has its own AppDatabase backed
+// by an isolated IndexedDB database. The exported `db` proxy delegates to the
+// account that is currently open in the UI.
+
+import { STORES, getAccountIdb, type IdbDatabase } from './idb'
+import { formatPhone, jidNormalize, jidToPhone, previewText } from './normalize'
+import type { ChatDTO, ChatGroupDTO, ChatType, ContactDTO, GroupDTO, MessageDTO, StatusGroup } from './types'
+
+export type DbEvent =
+  | { type: 'chat'; chat: ChatDTO }
+  | { type: 'chat:delete'; jid: string }
+  | { type: 'message'; message: MessageDTO }
+  | { type: 'messages:bulk'; chatJid: string; messages: MessageDTO[] }
+  | { type: 'messages:delete'; chatJid: string; msgIds: string[] }
+  | { type: 'messages:clear'; chatJid: string }
+  | { type: 'contact'; contact: ContactDTO }
+  | { type: 'group'; group: GroupDTO }
+  | { type: 'meta'; key: string; value: any }
+  | { type: 'refresh' }
+
+type Listener = (event: DbEvent) => void
+
+export function chatTypeOf(jid: string): ChatType {
+  if (jid === 'status@broadcast') return 'status'
+  if (jid.endsWith('@g.us')) return 'group'
+  if (jid.endsWith('@newsletter')) return 'newsletter'
+  if (jid.endsWith('@broadcast')) return 'broadcast'
+  return 'dm'
+}
+
+/** Chat-list preview text; revoked messages keep their original content with a deleted marker. */
+function previewWithState(m: Pick<MessageDTO, 'text' | 'content' | 'revoked'> | undefined): string {
+  if (!m) return ''
+  const base = m.text || previewText(m.content) || ''
+  if (m.revoked) return base ? `${base}（已删除）` : '此消息已删除'
+  return base
+}
+
+export class AppDatabase {
+  chats = new Map<string, ChatDTO>()
+  contacts = new Map<string, ContactDTO>()
+  groups = new Map<string, GroupDTO>()
+  private msgCache = new Map<string, MessageDTO[]>()
+  private listeners = new Set<Listener>()
+  private loaded = false
+  private activeChat: string | null = null
+  private statusViewed = new Set<string>()
+
+  constructor(
+    public readonly accountId: string,
+    public readonly idb: IdbDatabase,
+  ) {}
+
+  on(fn: Listener): () => void {
+    this.listeners.add(fn)
+    return () => this.listeners.delete(fn)
+  }
+
+  emit(event: DbEvent) {
+    for (const fn of this.listeners) {
+      try {
+        fn(event)
+      } catch (err) {
+        console.error('[db] listener error', err)
+      }
+    }
+  }
+
+  async init() {
+    if (this.loaded) return
+    await this.idb.open()
+    const [chats, contacts, groups, viewed] = await Promise.all([
+      this.idb.getAll<ChatDTO>(STORES.chats),
+      this.idb.getAll<ContactDTO>(STORES.contacts),
+      this.idb.getAll<GroupDTO>(STORES.groups),
+      this.idb.get<any>(STORES.kv, 'statusViewed'),
+    ])
+    for (const c of chats) this.chats.set(c.jid, c)
+    for (const c of contacts) this.contacts.set(c.jid, c)
+    for (const g of groups) this.groups.set(g.jid, g)
+    if (Array.isArray(viewed)) this.statusViewed = new Set(viewed)
+    this.loaded = true
+    await this.mergeAllLidChats()
+  }
+
+  /** Heal chats left under `@lid` keys by earlier builds by folding them into known PN chats. */
+  private async mergeAllLidChats() {
+    const lidChats = [...this.chats.keys()].filter((j) => j.endsWith('@lid'))
+    for (const lidJid of lidChats) {
+      const c = this.findContactByLidOrPhone(lidJid)
+      if (!c) continue
+      if (c.jid?.endsWith('@s.whatsapp.net')) {
+        await this.mergeLidChatIntoPn(lidJid, c.jid, c.phone || jidUserOf(c.jid))
+      } else if (c.phone) {
+        await this.mergeLidChatIntoPn(lidJid, `${c.phone}@s.whatsapp.net`, c.phone)
+      }
+    }
+  }
+
+  /** Re-read everything from IndexedDB (e.g. after another tab modified data) */
+  async reloadFromStorage() {
+    this.chats.clear()
+    this.contacts.clear()
+    this.groups.clear()
+    this.msgCache.clear()
+    this.loaded = false
+    await this.init()
+    this.emit({ type: 'refresh' })
+  }
+
+  setActiveChat(jid: string | null) {
+    this.activeChat = jid
+  }
+  isActiveChat(jid: string) {
+    return this.activeChat === jid
+  }
+
+  totalUnread(): number {
+    let n = 0
+    for (const c of this.chats.values()) {
+      if (c.type !== 'status') n += c.unread || 0
+    }
+    return n
+  }
+
+  // ================= meta kv =================
+  async getMeta<T = any>(key: string): Promise<T | undefined> {
+    return this.idb.get<T>(STORES.kv, key)
+  }
+  async setMeta(key: string, value: any): Promise<void> {
+    await this.idb.put(STORES.kv, value, key)
+    this.emit({ type: 'meta', key, value })
+  }
+
+  /**
+   * Increment daily growth statistics stored under the `growthStats` meta key.
+   * inbound = 来访 (passively discovered new direct chat/contact),
+   * outbound = 圈粉 (proactively added new direct contact/chat).
+   */
+  async recordGrowth(kind: 'inbound' | 'outbound', delta = 1): Promise<void> {
+    if (!delta) return
+    const now = new Date()
+    const key = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+    try {
+      const stats = (await this.getMeta<Record<string, { inbound: number; outbound: number }>>('growthStats')) || {}
+      const cur = stats[key] ? { ...stats[key] } : { inbound: 0, outbound: 0 }
+      cur[kind] = Math.max(0, (Number(cur[kind]) || 0) + delta)
+      stats[key] = cur
+      await this.setMeta('growthStats', stats)
+    } catch (err) {
+      console.warn('[db] recordGrowth failed', err)
+    }
+  }
+
+  // ================= contacts =================
+  getContact(jid?: string | null): ContactDTO | undefined {
+    if (!jid) return undefined
+    const direct = this.contacts.get(jid)
+    if (direct) return direct
+    const norm = jidNormalize(jid)
+    const byNorm = this.contacts.get(norm)
+    if (byNorm) return byNorm
+    for (const c of this.contacts.values()) {
+      if (c.lid === jid || c.lid === norm || c.phone === jidUserOf(norm)) return c
+      if (c.jid === jid || c.jid === norm) return c
+    }
+    return undefined
+  }
+
+  findContactByLidOrPhone(value?: string | null): ContactDTO | undefined {
+    if (!value) return undefined
+    const norm = jidNormalize(value)
+    for (const c of this.contacts.values()) {
+      if (c.jid === value || c.jid === norm) return c
+      if (c.lid && (c.lid === value || c.lid === norm)) return c
+      if (c.phone && (c.phone === value || c.phone === jidUserOf(norm))) return c
+    }
+    return undefined
+  }
+
+  allContacts(): ContactDTO[] {
+    return [...this.contacts.values()]
+  }
+
+  async upsertContact(patch: Partial<ContactDTO> & { jid?: string; phone?: string; lid?: string }): Promise<ContactDTO | null> {
+    let jid = patch.jid ? jidNormalize(patch.jid) : ''
+    let phone = patch.phone?.replace(/\D/g, '') || undefined
+    let lid = patch.lid ? jidNormalize(patch.lid) : undefined
+
+    if (!jid && phone) jid = `${phone}@s.whatsapp.net`
+    if (!jid && lid) jid = lid
+    if (!jid) return null
+
+    let existing = this.contacts.get(jid) || this.findContactByLidOrPhone(jid)
+    if (existing && existing.jid !== jid) {
+      this.contacts.delete(existing.jid)
+      existing = { ...existing, jid }
+    }
+    if (!existing) existing = { jid }
+    if (jid.endsWith('@s.whatsapp.net') && !phone) phone = jidUserOf(jid)
+    if (patch.name !== undefined) existing.name = patch.name || undefined
+    if (patch.notify !== undefined) existing.notify = patch.notify || undefined
+    if (patch.username !== undefined) existing.username = patch.username || undefined
+    if (patch.verifiedName !== undefined) existing.verifiedName = patch.verifiedName || undefined
+    if (patch.status !== undefined) existing.status = patch.status || undefined
+    if (patch.avatar !== undefined) existing.avatar = patch.avatar
+    if (patch.avatarFetchedAt !== undefined) existing.avatarFetchedAt = patch.avatarFetchedAt
+    if (phone) existing.phone = phone
+    if (lid) existing.lid = lid
+    if (!existing.lid && existing.jid.endsWith('@lid')) existing.lid = existing.jid
+    if (existing.phone && !existing.jid.endsWith('@s.whatsapp.net')) {
+      existing.jid = `${existing.phone}@s.whatsapp.net`
+    }
+
+    this.contacts.set(existing.jid, existing)
+    await this.idb.put(STORES.contacts, existing)
+    this.emit({ type: 'contact', contact: existing })
+
+    await this.syncChatFromContact(existing)
+    return existing
+  }
+
+  private async syncChatFromContact(c: ContactDTO) {
+    const jids = new Set<string>()
+    jids.add(c.jid)
+    if (c.lid) jids.add(c.lid)
+    if (c.phone) jids.add(`${c.phone}@s.whatsapp.net`)
+
+    // A chat/messages may have been stored under the LID jid before we learned
+    // the LID↔PN mapping. Always fold them into the canonical PN chat (merging
+    // even when a PN chat already exists, so own-device messages synced under a
+    // LID address don't stay hidden in a separate chat).
+    if (c.lid && c.phone) {
+      await this.mergeLidChatIntoPn(c.lid, `${c.phone}@s.whatsapp.net`, c.phone)
+    }
+
+    for (const jid of jids) {
+      const chat = this.chats.get(jid)
+      if (!chat || chat.type !== 'dm') continue
+      let changed = false
+      const name = contactDisplayName(c)
+      if (name && chat.name !== name && (!chat.name || chat.name === formatPhone(chat.phone) || chat.name === jidUserOf(chat.jid))) {
+        chat.name = name
+        changed = true
+      }
+      if (c.phone && chat.phone !== c.phone) {
+        chat.phone = c.phone
+        changed = true
+      }
+      if (c.status !== undefined && chat.about !== c.status) {
+        chat.about = c.status
+        changed = true
+      }
+      if (c.avatar && chat.avatar !== c.avatar) {
+        chat.avatar = c.avatar
+        changed = true
+        chat.avatarFetchedAt = Date.now()
+      }
+      if (changed) {
+        await this.idb.put(STORES.chats, chat)
+        this.emit({ type: 'chat', chat })
+      }
+    }
+  }
+
+  /**
+   * Fold a LID-keyed chat/messages into the canonical PN chat once the mapping
+   * is known. Merges with the existing PN chat if present.
+   */
+  private async mergeLidChatIntoPn(lidJid: string, pnJid: string, phone?: string) {
+    if (!lidJid || !pnJid || lidJid === pnJid) return
+    const lidChat = this.chats.get(lidJid)
+    const pnChat = this.chats.get(pnJid)
+    // Fast path: if there is no LID chat row (and its messages were never loaded)
+    // there's nothing to fold — avoids an IDB query per contact during history sync.
+    if (!lidChat && !this.msgCache.has(lidJid)) return
+    const lidMsgs = await this.idb.getByIndex<MessageDTO>(STORES.messages, 'by_chat', lidJid)
+    if (!lidChat && !lidMsgs.length) return
+
+    if (lidMsgs.length) {
+      const existingPn = await this.idb.getByIndex<MessageDTO>(STORES.messages, 'by_chat', pnJid)
+      const pnIds = new Set(existingPn.map((m) => m.msgId))
+      const toPut: MessageDTO[] = []
+      const toDelete: string[] = []
+      for (const m of lidMsgs) {
+        toDelete.push(m.id)
+        if (pnIds.has(m.msgId)) continue
+        m.id = `${pnJid}:${m.msgId}`
+        m.chatJid = pnJid
+        if (phone && m.fromJid === lidJid) m.fromJid = pnJid
+        if (phone && m.participant === lidJid) m.participant = pnJid
+        toPut.push(m)
+      }
+      if (toDelete.length) await this.idb.deleteMany(STORES.messages, toDelete)
+      if (toPut.length) await this.idb.bulkPut(STORES.messages, toPut)
+    }
+    this.msgCache.delete(lidJid)
+    this.msgCache.delete(pnJid)
+
+    if (lidChat) {
+      this.chats.delete(lidJid)
+      await this.idb.delete(STORES.chats, lidJid)
+      if (!pnChat) {
+        const moved = { ...lidChat, jid: pnJid, phone: phone || lidChat.phone }
+        this.chats.set(pnJid, moved)
+        await this.idb.put(STORES.chats, moved)
+        this.emit({ type: 'chat', chat: moved })
+      } else {
+        const latestLid = lidMsgs.reduce<MessageDTO | undefined>((a, b) => (!a || b.ts > a.ts ? b : a), undefined)
+        let changed = false
+        if (latestLid && latestLid.ts >= (pnChat.lastMsgAt || 0)) {
+          pnChat.lastMsgAt = latestLid.ts
+          pnChat.lastMsgText = previewWithState(latestLid)
+          pnChat.lastMsgFromMe = latestLid.fromMe
+          pnChat.lastMsgType = latestLid.content.type
+          pnChat.lastMsgSender = latestLid.participant || latestLid.fromJid
+          changed = true
+        }
+        if (lidChat.unread && this.activeChat !== lidJid) {
+          pnChat.unread = (pnChat.unread || 0) + lidChat.unread
+          changed = true
+        }
+        if (lidChat.pinned && !pnChat.pinned) {
+          pnChat.pinned = true
+          changed = true
+        }
+        if (lidChat.mutedUntil && !pnChat.mutedUntil) {
+          pnChat.mutedUntil = lidChat.mutedUntil
+          changed = true
+        }
+        if (changed) {
+          await this.idb.put(STORES.chats, pnChat)
+          this.emit({ type: 'chat', chat: pnChat })
+        }
+        this.emit({ type: 'chat:delete', jid: lidJid })
+      }
+    }
+
+    // warm cache and notify the active chat view
+    const fresh = await this.idb.getByIndex<MessageDTO>(STORES.messages, 'by_chat', pnJid)
+    fresh.sort((a, b) => a.ts - b.ts || (a.msgId < b.msgId ? -1 : 1))
+    if (fresh.length || pnChat || this.msgCache.has(pnJid)) this.msgCache.set(pnJid, fresh)
+    this.emit({ type: 'messages:bulk', chatJid: pnJid, messages: fresh })
+  }
+
+  /** Raw contact upsert from Baileys contacts.upsert/update event */
+  async upsertContactFromBaileys(c: any) {
+    if (!c?.id) return
+    const id = jidNormalize(c.id)
+    const lid = c.lid ? jidNormalize(c.lid) : id.endsWith('@lid') ? id : undefined
+    const pn = c.phoneNumber ? jidNormalize(c.phoneNumber) : id.endsWith('@s.whatsapp.net') ? id : undefined
+    const patch: Partial<ContactDTO> & { jid?: string } = {}
+    if (pn) {
+      patch.jid = pn
+      patch.phone = jidUserOf(pn)
+    } else {
+      patch.jid = id
+    }
+    if (lid) patch.lid = lid
+    if (c.name !== undefined) patch.name = c.name
+    if (c.notify !== undefined) patch.notify = c.notify
+    if (c.username !== undefined) patch.username = c.username
+    if (c.verifiedName !== undefined) patch.verifiedName = c.verifiedName
+    if (c.status !== undefined) patch.status = c.status
+    if (c.imgUrl && c.imgUrl !== 'changed') patch.avatar = c.imgUrl
+    if (c.imgUrl === null) patch.avatar = null
+    await this.upsertContact(patch)
+  }
+
+  // ================= chats =================
+  allChats(): ChatDTO[] {
+    return [...this.chats.values()]
+  }
+
+  getChat(jid: string): ChatDTO | undefined {
+    return this.chats.get(jid)
+  }
+
+  async upsertChat(jid: string, patch: Partial<ChatDTO> & { type?: ChatType } = {}): Promise<ChatDTO> {
+    let chat = this.chats.get(jid)
+    if (!chat) {
+      chat = {
+        jid,
+        type: patch.type || chatTypeOf(jid),
+        name: '',
+        lastMsgAt: 0,
+        lastMsgText: '',
+        lastMsgFromMe: false,
+        unread: 0,
+        pinned: false,
+        mutedUntil: null,
+        archived: false,
+      }
+    }
+    Object.assign(chat, patch)
+    if (chat.type === 'dm') {
+      const contact = this.getContact(jid)
+      if (contact) {
+        if (!patch.name) {
+          const dn = contactDisplayName(contact)
+          if (dn) chat.name = dn
+        }
+        if (!chat.phone) chat.phone = contact.phone || jidToPhone(jid)
+        if (chat.avatar === undefined && contact.avatar !== undefined) chat.avatar = contact.avatar
+      } else if (!chat.phone) {
+        chat.phone = jidToPhone(jid)
+      }
+      if (!chat.name) chat.name = chat.phone ? formatPhone(chat.phone) : jidUserOf(jid)
+    } else if (chat.type === 'group') {
+      const g = this.groups.get(jid)
+      if (g?.subject) chat.name = g.subject
+      if (!chat.name) chat.name = patch.name || 'Group'
+    } else if (chat.type === 'status') {
+      chat.name = 'Status'
+    }
+    this.chats.set(jid, chat)
+    await this.idb.put(STORES.chats, chat)
+    this.emit({ type: 'chat', chat })
+    return chat
+  }
+
+  async updateChat(jid: string, patch: Partial<ChatDTO>): Promise<ChatDTO | undefined> {
+    const chat = this.chats.get(jid)
+    if (!chat) return this.upsertChat(jid, patch)
+    Object.assign(chat, patch)
+    await this.idb.put(STORES.chats, chat)
+    this.emit({ type: 'chat', chat })
+    return chat
+  }
+
+  async incrementUnread(jid: string): Promise<void> {
+    const chat = this.chats.get(jid)
+    if (!chat) return
+    chat.unread = (chat.unread || 0) + 1
+    await this.idb.put(STORES.chats, chat)
+    this.emit({ type: 'chat', chat })
+  }
+
+  async clearUnread(jid: string): Promise<void> {
+    const chat = this.chats.get(jid)
+    if (!chat || !chat.unread) return
+    chat.unread = 0
+    await this.idb.put(STORES.chats, chat)
+    this.emit({ type: 'chat', chat })
+  }
+
+  async deleteChat(jid: string): Promise<void> {
+    this.chats.delete(jid)
+    this.msgCache.delete(jid)
+    await this.idb.delete(STORES.chats, jid)
+    const keys = await this.idb.getByIndex<MessageDTO>(STORES.messages, 'by_chat', jid)
+    if (keys.length) await this.idb.deleteMany(STORES.messages, keys.map((m) => m.id))
+    this.emit({ type: 'chat:delete', jid })
+  }
+
+  // ================= custom chat groups (local folders) =================
+  async getChatGroups(): Promise<ChatGroupDTO[]> {
+    const list = await this.getMeta<ChatGroupDTO[]>('chatGroups')
+    return Array.isArray(list) ? list : []
+  }
+
+  private async saveChatGroups(groups: ChatGroupDTO[]): Promise<void> {
+    await this.setMeta('chatGroups', groups)
+  }
+
+  async createChatGroup(name: string): Promise<ChatGroupDTO> {
+    const clean = String(name || '').trim().slice(0, 40)
+    if (!clean) throw new Error('分组名称不能为空')
+    const groups = await this.getChatGroups()
+    if (groups.some((g) => g.name === clean)) throw new Error('同名分组已存在')
+    const group: ChatGroupDTO = {
+      id: `g_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+      name: clean,
+      collapsed: false,
+      createdAt: Date.now(),
+    }
+    groups.push(group)
+    await this.saveChatGroups(groups)
+    return group
+  }
+
+  async renameChatGroup(id: string, name: string): Promise<void> {
+    const clean = String(name || '').trim().slice(0, 40)
+    if (!clean) throw new Error('分组名称不能为空')
+    const groups = await this.getChatGroups()
+    if (groups.some((g) => g.id !== id && g.name === clean)) throw new Error('同名分组已存在')
+    const next = groups.map((g) => (g.id === id ? { ...g, name: clean } : g))
+    await this.saveChatGroups(next)
+  }
+
+  async setChatGroupCollapsed(id: string, collapsed: boolean): Promise<void> {
+    const groups = await this.getChatGroups()
+    const next = groups.map((g) => (g.id === id ? { ...g, collapsed } : g))
+    await this.saveChatGroups(next)
+  }
+
+  /** Delete a custom group; chats in it fall back to "未分组". */
+  async deleteChatGroup(id: string): Promise<void> {
+    const groups = await this.getChatGroups()
+    const next = groups.filter((g) => g.id !== id)
+    await this.saveChatGroups(next)
+    for (const chat of [...this.chats.values()]) {
+      if (chat.customGroupId === id) {
+        await this.updateChat(chat.jid, { customGroupId: undefined })
+      }
+    }
+  }
+
+  /** Move a chat into a custom group (or remove it when groupId is null). */
+  async setChatCustomGroup(jid: string, groupId: string | null): Promise<void> {
+    const chat = this.chats.get(jid)
+    if (!chat) return
+    let gid: string | undefined
+    if (groupId) {
+      const groups = await this.getChatGroups()
+      if (groups.some((g) => g.id === groupId)) gid = groupId
+    }
+    if ((chat.customGroupId || undefined) === gid) return
+    await this.updateChat(jid, { customGroupId: gid })
+  }
+
+  /** Apply a Baileys proto.IConversation chat record (history sync / chats.upsert / chats.update) */
+  async applyConversation(conv: any): Promise<ChatDTO | null> {
+    if (!conv?.id) return null
+    let jid = jidNormalize(conv.id)
+    const type = chatTypeOf(jid)
+    if (type === 'status') return null
+    if (type === 'dm' && jid.endsWith('@lid')) {
+      const c = this.getContact(jid)
+      if (c?.jid && c.jid.endsWith('@s.whatsapp.net')) jid = c.jid
+    }
+    const existing = this.chats.get(jid)
+    const patch: Partial<ChatDTO> = {}
+    if (conv.name && (type === 'group' || type === 'newsletter' || !existing?.name)) patch.name = conv.name
+    if (conv.notify) patch.notify = conv.notify
+    if (conv.unreadCount !== undefined && conv.unreadCount !== null) {
+      patch.unread = Number(conv.unreadCount) || 0
+    }
+    if (conv.pinned !== undefined) patch.pinned = !!conv.pinned
+    if (conv.mutedUntil !== undefined && conv.mutedUntil !== null) {
+      const m = Number(conv.mutedUntil) || 0
+      patch.mutedUntil = m > 0 ? (m < 1e12 ? m * 1000 : m) : null
+    }
+    if (conv.archived !== undefined) {
+      patch.archived = !!conv.archived
+      if (conv.archived) patch.archivedTs = existing?.archivedTs || Date.now()
+    }
+    if (!existing) patch.type = type as ChatType
+    const chat = await this.upsertChat(jid, patch)
+
+    if (conv.lastMessageRecvTimestamp) {
+      const ts = Number(conv.lastMessageRecvTimestamp)
+      const cur = this.chats.get(jid)!
+      if (ts > cur.lastMsgAt && !conv.lastMessage) {
+        cur.lastMsgAt = ts
+        await this.idb.put(STORES.chats, cur)
+      }
+    }
+    return this.chats.get(jid) || chat
+  }
+
+  async canonicalJid(jid: string, msg?: any): Promise<string> {
+    const norm = jidNormalize(jid)
+    if (norm.endsWith('@g.us') || norm === 'status@broadcast' || norm.endsWith('@newsletter') || norm.endsWith('@broadcast')) return norm
+    if (norm.endsWith('@lid')) {
+      const contact = this.contacts.get(norm) || this.findContactByLidOrPhone(norm)
+      if (contact?.jid && contact.jid.endsWith('@s.whatsapp.net')) return contact.jid
+      if (contact?.phone) return `${contact.phone}@s.whatsapp.net`
+      const alt = msg?.key?.remoteJidAlt || msg?.participantAlt
+      if (alt) return jidNormalize(alt)
+      return norm
+    }
+    return norm
+  }
+
+  // ================= messages =================
+  async loadMessages(chatJid: string): Promise<MessageDTO[]> {
+    const cached = this.msgCache.get(chatJid)
+    if (cached) return cached
+    const msgs = await this.idb.getByIndex<MessageDTO>(STORES.messages, 'by_chat', chatJid)
+    msgs.sort((a, b) => a.ts - b.ts || (a.msgId < b.msgId ? -1 : 1))
+    this.msgCache.set(chatJid, msgs)
+    return msgs
+  }
+
+  getCachedMessages(chatJid: string): MessageDTO[] | undefined {
+    return this.msgCache.get(chatJid)
+  }
+
+  async findMessageByMsgId(msgId: string, chatHint?: string): Promise<MessageDTO | undefined> {
+    if (chatHint) {
+      const list = this.msgCache.get(chatHint)
+      if (list) {
+        const found = list.find((m) => m.msgId === msgId)
+        if (found) return found
+      }
+    }
+    for (const list of this.msgCache.values()) {
+      const found = list.find((m) => m.msgId === msgId)
+      if (found) return found
+    }
+    const found = await this.idb.getByIndex<MessageDTO>(STORES.messages, 'by_msgid', msgId)
+    return found[0]
+  }
+
+  async findMessage(chatJid: string, msgId: string): Promise<MessageDTO | undefined> {
+    const list = this.msgCache.get(chatJid)
+    if (list) {
+      const f = list.find((m) => m.msgId === msgId)
+      if (f) return f
+    }
+    const raw = await this.idb.get<MessageDTO>(STORES.messages, `${chatJid}:${msgId}`)
+    return raw
+  }
+
+  private insertIntoCache(msg: MessageDTO) {
+    const list = this.msgCache.get(msg.chatJid)
+    if (!list) return
+    const idx = list.findIndex((m) => m.msgId === msg.msgId)
+    if (idx >= 0) {
+      list[idx] = msg
+      return
+    }
+    let lo = 0
+    let hi = list.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (list[mid].ts <= msg.ts) lo = mid + 1
+      else hi = mid
+    }
+    list.splice(lo, 0, msg)
+  }
+
+  private removeFromCache(chatJid: string, msgIds: string[]) {
+    const list = this.msgCache.get(chatJid)
+    if (!list) return
+    const set = new Set(msgIds)
+    this.msgCache.set(
+      chatJid,
+      list.filter((m) => !set.has(m.msgId)),
+    )
+  }
+
+  private async persistMessage(msg: MessageDTO, emit = true) {
+    const toStore: MessageDTO = { ...msg }
+    delete toStore.mediaUrl
+    delete toStore.mediaLoading
+    delete toStore.mediaError
+    await this.idb.put(STORES.messages, toStore)
+    this.insertIntoCache(msg)
+    if (emit) this.emit({ type: 'message', message: msg })
+  }
+
+  async putMessage(msg: MessageDTO, opts: { emit?: boolean; updateChat?: boolean } = {}): Promise<MessageDTO> {
+    msg.chatJid = await this.canonicalJid(msg.chatJid)
+    msg.id = `${msg.chatJid}:${msg.msgId}`
+    msg.fromJid = jidNormalize(msg.fromJid)
+    if (msg.participant) msg.participant = await this.canonicalJid(msg.participant)
+    if (!msg.text) msg.text = previewText(msg.content) || ''
+    await this.persistMessage(msg, opts.emit !== false)
+
+    if (opts.updateChat !== false && msg.chatJid !== 'status@broadcast' && !msg.deleted) {
+      const chat = this.chats.get(msg.chatJid)
+      if (chat && msg.ts >= chat.lastMsgAt) {
+        const patch: Partial<ChatDTO> = {
+          lastMsgAt: msg.ts,
+          lastMsgText: previewWithState(msg),
+          lastMsgFromMe: msg.fromMe,
+          lastMsgSender: msg.participant || msg.fromJid,
+          lastMsgType: msg.content.type,
+        }
+        if (chat.lastMsgAt !== msg.ts || chat.lastMsgText !== patch.lastMsgText) {
+          Object.assign(chat, patch)
+          await this.idb.put(STORES.chats, chat)
+          if (opts.emit !== false) this.emit({ type: 'chat', chat })
+        }
+      }
+    }
+    return msg
+  }
+
+  async updateMessage(chatJid: string, msgId: string, patch: Partial<MessageDTO>, emit = true): Promise<MessageDTO | undefined> {
+    const existing = await this.findMessage(chatJid, msgId)
+    if (!existing) return undefined
+    const updated: MessageDTO = { ...existing, ...patch }
+    if (patch.content && !patch.text && !patch.revoked) {
+      updated.text = previewText(patch.content)
+    }
+    await this.persistMessage(updated, emit)
+    if (patch.revoked || patch.content) {
+      const chat = this.chats.get(chatJid)
+      if (chat && chat.lastMsgAt === existing.ts) {
+        const text = previewWithState(updated)
+        if (chat.lastMsgText !== text) {
+          chat.lastMsgText = text
+          await this.idb.put(STORES.chats, chat)
+          if (emit) this.emit({ type: 'chat', chat })
+        }
+      }
+    }
+    return updated
+  }
+
+  async deleteMessagesLocal(chatJid: string, msgIds: string[]): Promise<void> {
+    if (!msgIds.length) return
+    await this.idb.deleteMany(
+      STORES.messages,
+      msgIds.map((id) => `${chatJid}:${id}`),
+    )
+    this.removeFromCache(chatJid, msgIds)
+    this.emit({ type: 'messages:delete', chatJid, msgIds })
+  }
+
+  async clearChatMessages(chatJid: string): Promise<void> {
+    const msgs = await this.idb.getByIndex<MessageDTO>(STORES.messages, 'by_chat', chatJid)
+    if (msgs.length) await this.idb.deleteMany(STORES.messages, msgs.map((m) => m.id))
+    this.msgCache.set(chatJid, [])
+    const chat = this.chats.get(chatJid)
+    if (chat) {
+      chat.lastMsgAt = 0
+      chat.lastMsgText = ''
+      chat.lastMsgFromMe = false
+      chat.unread = 0
+      await this.idb.put(STORES.chats, chat)
+      this.emit({ type: 'chat', chat })
+    }
+    this.emit({ type: 'messages:clear', chatJid })
+  }
+
+  async bulkIngest(messages: MessageDTO[]): Promise<void> {
+    if (!messages.length) return
+    const byChat = new Map<string, MessageDTO[]>()
+    for (const m of messages) {
+      if (m.chatJid !== 'status@broadcast') {
+        m.chatJid = await this.canonicalJid(m.chatJid)
+      }
+      m.id = `${m.chatJid}:${m.msgId}`
+      if (!m.text) m.text = previewText(m.content) || ''
+      let arr = byChat.get(m.chatJid)
+      if (!arr) byChat.set(m.chatJid, (arr = []))
+      arr.push(m)
+    }
+    await this.idb.bulkPut(STORES.messages, messages)
+    for (const [chatJid, list] of byChat) {
+      const cached = this.msgCache.get(chatJid)
+      if (cached) {
+        const map = new Map(cached.map((m) => [m.msgId, m]))
+        for (const m of list) map.set(m.msgId, m)
+        const merged = [...map.values()].sort((a, b) => a.ts - b.ts || (a.msgId < b.msgId ? -1 : 1))
+        this.msgCache.set(chatJid, merged)
+      }
+      this.emit({ type: 'messages:bulk', chatJid, messages: list })
+    }
+  }
+
+  async searchMessages(query: string, limit = 80): Promise<MessageDTO[]> {
+    const q = query.trim().toLowerCase()
+    if (!q) return []
+    const results: MessageDTO[] = []
+    const seen = new Set<string>()
+    for (const list of this.msgCache.values()) {
+      for (const m of list) {
+        if (m.deleted) continue
+        if ((m.text || '').toLowerCase().includes(q)) {
+          results.push(m)
+          seen.add(m.id)
+          if (results.length >= limit) break
+        }
+      }
+      if (results.length >= limit) break
+    }
+    if (results.length < limit) {
+      let scanned = 0
+      await this.idb.scan<MessageDTO>(STORES.messages, (m) => {
+        if (results.length >= limit || scanned > 200000) return
+        scanned++
+        if (seen.has(m.id) || m.deleted) return
+        if ((m.text || '').toLowerCase().includes(q)) results.push(m)
+      })
+    }
+    results.sort((a, b) => b.ts - a.ts)
+    return results.slice(0, limit)
+  }
+
+  // ================= groups =================
+  getGroup(jid: string): GroupDTO | undefined {
+    return this.groups.get(jid)
+  }
+  allGroups(): GroupDTO[] {
+    return [...this.groups.values()]
+  }
+
+  async upsertGroup(meta: any): Promise<GroupDTO | null> {
+    if (!meta?.id) return null
+    const jid = jidNormalize(meta.id)
+    const participants = (meta.participants || []).map((p: any) => ({
+      jid: jidNormalize(p.phoneNumber || p.id),
+      lid: p.lid ? jidNormalize(p.lid) : p.id?.endsWith('@lid') ? jidNormalize(p.id) : undefined,
+      phone: p.phoneNumber ? jidUserOf(p.phoneNumber) : p.id?.endsWith('@s.whatsapp.net') ? jidUserOf(p.id) : undefined,
+      name: p.name || undefined,
+      notify: p.notify || undefined,
+      admin: p.admin || (p.isSuperAdmin ? 'superadmin' : p.isAdmin ? 'admin' : null),
+      username: p.username || undefined,
+    }))
+    const g: GroupDTO = {
+      jid,
+      subject: meta.subject || '',
+      description: meta.desc || undefined,
+      owner: meta.owner ? jidNormalize(meta.owner) : undefined,
+      announce: !!meta.announce,
+      restrict: !!meta.restrict,
+      joinApproval: !!meta.joinApprovalMode,
+      memberAddMode: !!meta.memberAddMode,
+      ephemeral: meta.ephemeralDuration || undefined,
+      participants,
+      inviteCode: meta.inviteCode || this.groups.get(jid)?.inviteCode,
+      createdAt: meta.creation || undefined,
+      linkedParent: meta.linkedParent || undefined,
+      isCommunity: meta.isCommunity || undefined,
+      sendForbidden: this.groups.get(jid)?.sendForbidden || undefined,
+    }
+    this.groups.set(jid, g)
+    await this.idb.put(STORES.groups, g)
+    this.emit({ type: 'group', group: g })
+    const chat = this.chats.get(jid)
+    if (chat) {
+      if (chat.name !== g.subject) chat.name = g.subject
+      chat.ephemeral = g.ephemeral
+      await this.idb.put(STORES.chats, chat)
+      this.emit({ type: 'chat', chat })
+    } else {
+      await this.upsertChat(jid, { type: 'group', name: g.subject, ephemeral: g.ephemeral })
+    }
+    for (const p of participants) {
+      if (p.phone || p.jid.endsWith('@s.whatsapp.net')) {
+        await this.upsertContact({
+          jid: p.jid,
+          lid: p.lid,
+          phone: p.phone,
+          name: p.name,
+          notify: p.notify,
+        })
+      }
+    }
+    return g
+  }
+
+  async removeGroup(jid: string) {
+    this.groups.delete(jid)
+    await this.idb.delete(STORES.groups, jid)
+  }
+
+  async patchGroup(jid: string, patch: Partial<GroupDTO>): Promise<GroupDTO | null> {
+    const g = this.groups.get(jid)
+    if (!g) return null
+    Object.assign(g, patch)
+    await this.idb.put(STORES.groups, g)
+    this.emit({ type: 'group', group: g })
+    const chat = this.chats.get(jid)
+    if (chat && patch.subject !== undefined && chat.name !== g.subject) {
+      chat.name = g.subject
+      await this.idb.put(STORES.chats, chat)
+      this.emit({ type: 'chat', chat })
+    }
+    return g
+  }
+
+  async wipeAll(): Promise<void> {
+    for (const store of [STORES.chats, STORES.messages, STORES.contacts, STORES.groups, STORES.media, STORES.kv]) {
+      await this.idb.clear(store)
+    }
+    this.chats.clear()
+    this.contacts.clear()
+    this.groups.clear()
+    this.msgCache.clear()
+    this.statusViewed.clear()
+    this.activeChat = null
+    this.emit({ type: 'refresh' })
+  }
+
+  // ================= statuses =================
+  isStatusViewed(msgId: string): boolean {
+    return this.statusViewed.has(msgId)
+  }
+
+  async markStatusesViewed(ids: string[]): Promise<void> {
+    let changed = false
+    for (const id of ids) {
+      if (!this.statusViewed.has(id)) {
+        this.statusViewed.add(id)
+        changed = true
+      }
+    }
+    if (changed) {
+      const arr = [...this.statusViewed]
+      if (arr.length > 5000) this.statusViewed = new Set(arr.slice(-5000))
+      await this.idb.put(STORES.kv, [...this.statusViewed], 'statusViewed')
+      this.emit({ type: 'meta', key: 'statusViewed', value: [...this.statusViewed] })
+    }
+  }
+
+  async getStatusGroups(meJids: string[]): Promise<StatusGroup[]> {
+    const now = Date.now() / 1000
+    const all = await this.idb.getByIndex<MessageDTO>(STORES.messages, 'by_chat', 'status@broadcast')
+    const groupsMap = new Map<string, StatusGroup>()
+    for (const m of all) {
+      if (m.deleted) continue
+      if (now - m.ts > 86400 + 3600) continue
+      if (m.content.type === 'system') continue
+      const sender = jidNormalize(m.participant || m.fromJid || '')
+      if (!sender) continue
+      const isMe = meJids.includes(m.fromJid) || meJids.includes(sender)
+      const key = isMe ? '__me__' : sender
+      let g = groupsMap.get(key)
+      if (!g) {
+        let name = ''
+        let avatar: string | null | undefined
+        if (isMe) {
+          name = '我的状态'
+        } else {
+          const c = this.getContact(sender)
+          name = c ? contactDisplayName(c) : formatPhone(jidToPhone(sender) || '')
+          avatar = c?.avatar
+        }
+        g = { sender: isMe ? meJids[0] || 'me' : sender, senderName: name, avatar, latestTs: 0, viewed: true, items: [] }
+        groupsMap.set(key, g)
+      }
+      const viewed = this.isStatusViewed(m.msgId)
+      g.items.push({ msgId: m.msgId, sender, senderName: m.senderName, ts: m.ts, viewed, fromMe: isMe, message: m })
+      g.latestTs = Math.max(g.latestTs, m.ts)
+      if (!viewed) g.viewed = false
+    }
+    const list = [...groupsMap.values()]
+    for (const g of list) g.items.sort((a, b) => a.ts - b.ts)
+    list.sort((a, b) => {
+      const am = a.senderName === '我的状态' ? 0 : 1
+      const bm = b.senderName === '我的状态' ? 0 : 1
+      if (am !== bm) return am - bm
+      return b.latestTs - a.latestTs
+    })
+    return list
+  }
+}
+
+function jidUserOf(jid: string): string {
+  const i = jid.indexOf('@')
+  return (i < 0 ? jid : jid.slice(0, i)).split(':')[0]
+}
+
+export function contactDisplayName(c: ContactDTO | undefined): string {
+  if (!c) return ''
+  return c.name || c.notify || c.username || c.verifiedName || (c.phone ? formatPhone(c.phone) : '') || formatPhone(jidUserOf(c.jid))
+}
+
+export function chatDisplayName(chat: ChatDTO): string {
+  return chat.name || (chat.phone ? formatPhone(chat.phone) : jidUserOf(chat.jid))
+}
+
+// ---------------------------------------------------------------------------
+// per-account instances + active account proxy
+// ---------------------------------------------------------------------------
+
+const instances = new Map<string, AppDatabase>()
+
+export function getAccountDb(accountId: string): AppDatabase {
+  let inst = instances.get(accountId)
+  if (!inst) {
+    inst = new AppDatabase(accountId, getAccountIdb(accountId))
+    instances.set(accountId, inst)
+  }
+  return inst
+}
+
+export function dropAccountDb(accountId: string) {
+  const inst = instances.get(accountId)
+  if (inst) {
+    try {
+      inst.setActiveChat(null)
+    } catch {
+      // ignore
+    }
+    instances.delete(accountId)
+  }
+}
+
+let activeDb: AppDatabase | null = null
+
+export function setActiveAppDb(d: AppDatabase | null) {
+  activeDb = d
+}
+
+export function getActiveAppDb(): AppDatabase | null {
+  return activeDb
+}
+
+const emptyChats = new Map<string, ChatDTO>()
+const emptyContacts = new Map<string, ContactDTO>()
+const emptyGroups = new Map<string, GroupDTO>()
+
+/** Delegates to the AppDatabase of the account currently open in chat view */
+export const db: AppDatabase = new Proxy({} as AppDatabase, {
+  get(_target, prop) {
+    const t = activeDb
+    if (!t) {
+      if (prop === 'chats') return emptyChats
+      if (prop === 'contacts') return emptyContacts
+      if (prop === 'groups') return emptyGroups
+      if (prop === 'on') return () => () => {}
+      return () => undefined
+    }
+    const v = (t as any)[prop]
+    return typeof v === 'function' ? v.bind(t) : v
+  },
+}) as AppDatabase
