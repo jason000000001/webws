@@ -865,6 +865,25 @@ function stubContent(msg: any, opts?: StubParseOptions): MessageContent {
       text = secs === 0 ? '关闭了阅后即焚' : `将阅后即焚设置为 ${formatDuration(secs)}`
       break
     }
+    case 172: {
+      // GROUP_MEMBERSHIP_JOIN_APPROVAL_REQUEST_NON_ADMIN_ADD:
+      // params = [JSON.stringify({lid,pn}), action('created'|'revoked'|'rejected'), method?]
+      const who = rawParams.length ? stubParamLabel(rawParams[0], opts) || '某位成员' : '某位成员'
+      const action = String(rawParams[1] || 'created')
+      const method = String(rawParams[2] || '')
+      if (action === 'created') {
+        if (method === 'invite_link') text = '通过邀请链接请求加入群聊，等待管理员批准'
+        else if (method === 'linked_group_join') text = '通过关联群组请求加入群聊，等待管理员批准'
+        else text = `邀请 ${who} 加入群聊，等待管理员批准`
+      } else if (action === 'revoked') {
+        text = '取消了加入群聊的请求'
+      } else if (action === 'rejected') {
+        text = `拒绝了 ${who} 的加入请求`
+      } else {
+        text = `${who} 的加入请求已更新`
+      }
+      break
+    }
     case 122:
       text = '屏蔽了此联系人'
       break

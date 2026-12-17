@@ -40,6 +40,7 @@ import type {
   ContactBatchSummary,
   ContactDTO,
   GroupDTO,
+  GroupJoinRequestDTO,
   MeInfo,
   MessageContent,
   MessageDTO,
@@ -792,6 +793,8 @@ export class WaClient {
             await this.db.patchGroup(jid, { participants: parts })
           }
         }
+        // Approvals/removals may change the pending join-request list.
+        await this.fetchGroupJoinRequests(jid).catch(() => {})
       } catch (err) {
         console.warn('[client] group-participants.update error', err)
       }
@@ -801,8 +804,14 @@ export class WaClient {
       if (!isCurrent()) return
       try {
         if (!ev?.id) return
-        const meta = await sock.groupMetadata(jidNormalize(ev.id))
-        await this.db.upsertGroup(meta)
+        const jid = jidNormalize(ev.id)
+        try {
+          const meta = await sock.groupMetadata(jid)
+          await this.db.upsertGroup(meta)
+        } catch {
+          // metadata refresh may fail (e.g. left group); still refresh the request list below
+        }
+        await this.fetchGroupJoinRequests(jid).catch(() => {})
       } catch {
         // ignore
       }
@@ -1434,6 +1443,11 @@ export class WaClient {
     }
 
     await this.db.putMessage(dto)
+
+    // Join-approval request events (stub 172) — refresh the pending request list.
+    if (isGroup && toNumber(msg.messageStubType) === 172) {
+      void this.fetchGroupJoinRequests(chatJid).catch(() => {})
+    }
 
     const recent = Math.abs(Math.floor(Date.now() / 1000) - ts) < 90
     if (!fromMe && !isStatus && (type === 'notify' || (type === 'append' && recent))) {
@@ -2978,7 +2992,11 @@ export class WaClient {
     try {
       const meta = await sock.groupMetadata(jid)
       const g = await this.db.upsertGroup(meta)
-      return g
+      if (g) {
+        if (g.joinApproval) await this.fetchGroupJoinRequests(jid).catch(() => {})
+        else if (g.joinRequests?.length) await this.db.patchGroup(jid, { joinRequests: [] }).catch(() => {})
+      }
+      return this.db.getGroup(jid) || g
     } catch (err: any) {
       const code = err?.output?.statusCode
       const raw = String(err?.message || '')
@@ -3017,6 +3035,77 @@ export class WaClient {
     const g = await this.db.upsertGroup(meta)
     if (meta?.id) await this.ensureChatForOutgoing(jidNormalize(meta.id))
     return g
+  }
+
+  /** Normalize pending membership-approval requests returned by WhatsApp. */
+  private normalizeJoinRequests(rawList: any[]): GroupJoinRequestDTO[] {
+    const out: GroupJoinRequestDTO[] = []
+    const seen = new Set<string>()
+    for (const raw of rawList || []) {
+      const r = raw?.attrs || raw || {}
+      const rawJid = r.jid || r.id || r.phone_number || r.phoneNumber || r.pn || r.lid
+      if (!rawJid) continue
+      const jid = jidNormalize(String(rawJid))
+      if (!jid || seen.has(jid)) continue
+      seen.add(jid)
+      const rawPhone = r.phone_number || r.phoneNumber || r.pn || (jid.endsWith('@s.whatsapp.net') ? jidUser(jid) : '')
+      const phone = String(rawPhone || '').replace(/\D/g, '') || undefined
+      const lid = r.lid ? jidNormalize(String(r.lid)) : jid.endsWith('@lid') ? jid : undefined
+      const contact =
+        this.db.findContactByLidOrPhone(jid) ||
+        (lid ? this.db.findContactByLidOrPhone(lid) : undefined) ||
+        (phone ? this.db.getContact(`${phone}@s.whatsapp.net`) : undefined)
+      const rawTs = toNumber(r.t || r.timestamp || r.requested_at || 0)
+      const requestedAt = rawTs ? (rawTs < 1e12 ? rawTs * 1000 : rawTs) : undefined
+      out.push({
+        jid,
+        lid,
+        phone,
+        name: r.name || r.notify || contact?.name || undefined,
+        notify: r.notify || contact?.notify || undefined,
+        method: r.request_method || r.method || r.join_method || undefined,
+        requestedAt,
+      })
+    }
+    return out
+  }
+
+  /** Fetch pending "approve to join" requests for a group with joinApproval enabled. */
+  async fetchGroupJoinRequests(jid: string): Promise<GroupJoinRequestDTO[]> {
+    const g = this.db.getGroup(jid)
+    if (!g) return []
+    if (!g.joinApproval) {
+      if (g.joinRequests?.length) await this.db.patchGroup(jid, { joinRequests: [] }).catch(() => {})
+      return []
+    }
+    try {
+      const sock = this.requireSock()
+      const fn = (sock as any).groupRequestParticipantsList
+      if (typeof fn !== 'function') return g.joinRequests || []
+      const raw = await fn.call(sock, jid)
+      const list = this.normalizeJoinRequests(Array.isArray(raw) ? raw : [])
+      await this.db.patchGroup(jid, { joinRequests: list })
+      return list
+    } catch (err: any) {
+      console.warn('[client] fetch group join requests failed', jid, err?.message || err)
+      return this.db.getGroup(jid)?.joinRequests || []
+    }
+  }
+
+  /** Approve or reject pending join requests (admin only). */
+  async updateGroupJoinRequests(jid: string, participants: string[], action: 'approve' | 'reject'): Promise<void> {
+    if (!participants.length) return
+    const sock = this.requireSock()
+    const res: any = await (sock as any).groupRequestParticipantsUpdate(jid, participants, action)
+    const failed = (Array.isArray(res) ? res : []).filter(
+      (r: any) => r && r.status !== undefined && String(r.status) !== '200' && String(r.status) !== '0',
+    )
+    if (failed.length) console.warn('[client] join request action failed', action, failed)
+    await this.fetchGroupJoinRequests(jid).catch(() => {})
+    await this.refreshGroup(jid).catch(() => {})
+    if (failed.length) {
+      throw new Error(failed.length === participants.length ? '审批操作失败（可能需要管理员权限）' : '部分加入请求处理失败')
+    }
   }
 
   async updateGroupParticipants(jid: string, participants: string[], action: 'add' | 'remove' | 'promote' | 'demote'): Promise<any> {

@@ -69,6 +69,16 @@ export interface GroupParticipantDTO {
   username?: string
 }
 
+export interface GroupJoinRequestDTO {
+  jid: string
+  lid?: string
+  phone?: string
+  name?: string
+  notify?: string
+  method?: string
+  requestedAt?: number
+}
+
 export interface GroupDTO {
   jid: string
   subject: string
@@ -80,6 +90,8 @@ export interface GroupDTO {
   memberAddMode: boolean
   ephemeral?: number
   participants: GroupParticipantDTO[]
+  /** Pending join requests when joinApproval is enabled (admin approval list). */
+  joinRequests?: GroupJoinRequestDTO[]
   inviteCode?: string
   createdAt?: number
   linkedParent?: string

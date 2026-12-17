@@ -21,6 +21,7 @@ import {
   Ban,
   Pin,
   PinOff,
+  UserCheck,
 } from 'lucide-react'
 import { useActiveChat, useUi } from '../../state/store'
 import { db, contactDisplayName, chatDisplayName } from '../../protocol/db'
@@ -258,6 +259,14 @@ export function ChatView() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [selectionMode])
+
+  // Load pending join-approval requests when opening a group with approval enabled.
+  useEffect(() => {
+    if (isGroup && group?.joinApproval) {
+      void wa.fetchGroupJoinRequests(chat.jid).catch(() => {})
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chat.jid, isGroup, group?.joinApproval])
 
   const selectedMsgs = useMemo(() => messages.filter((m) => selectedIds.has(m.msgId)), [messages, selectedIds])
 
@@ -626,6 +635,46 @@ export function ChatView() {
           </button>
         </div>
       )}
+
+      {/* Pending join-approval requests banner */}
+      {isGroup &&
+        group?.joinApproval &&
+        (() => {
+          const reqs = group.joinRequests || []
+          if (!reqs.length) return null
+          const preview = reqs
+            .slice(0, 3)
+            .map((r) => {
+              const c = db.getContact(r.jid) || (r.lid ? db.getContact(r.lid) : undefined) || (r.phone ? db.getContact(`${r.phone}@s.whatsapp.net`) : undefined)
+              return r.name || r.notify || contactDisplayName(c) || (r.phone ? formatPhone(r.phone) : formatPhone(jidUser(r.lid || r.jid)))
+            })
+            .join('、')
+          return (
+            <div className="flex shrink-0 items-center gap-2 border-b border-[var(--border-color)] bg-[var(--bg-header)] px-3 py-1.5">
+              <button type="button" onClick={() => setInfoPanel(true)} className="flex min-w-0 flex-1 items-center gap-2 text-left" title="点击查看并审批加入请求">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent-2)]">
+                  <UserCheck size={15} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[11.5px] font-medium text-[var(--accent-2)]">
+                    待批准的加入请求（{reqs.length}）
+                  </span>
+                  <span className="block truncate text-[12.5px] text-[var(--text-secondary)]">
+                    {preview}
+                    {reqs.length > 3 ? ` 等 ${reqs.length} 人` : ''}
+                  </span>
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setInfoPanel(true)}
+                className="shrink-0 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--accent-2)] hover:brightness-110"
+              >
+                查看审批
+              </button>
+            </div>
+          )
+        })()}
 
       {/* Message list */}
       <div

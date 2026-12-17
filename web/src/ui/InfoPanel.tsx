@@ -20,6 +20,7 @@ import {
   UserMinus,
   Crown,
   Users,
+  UserCheck,
 } from 'lucide-react'
 import { useActiveChat, useUi } from '../state/store'
 import { db, contactDisplayName, chatDisplayName } from '../protocol/db'
@@ -239,6 +240,8 @@ function GroupInfo({ chat }: { chat: ChatDTO }) {
 
   useEffect(() => {
     void refresh()
+    const existing = db.getGroup(chat.jid)
+    if (existing?.joinApproval) void wa.fetchGroupJoinRequests(chat.jid).catch(() => {})
     setInviteCode(undefined)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chat.jid])
@@ -321,6 +324,29 @@ function GroupInfo({ chat }: { chat: ChatDTO }) {
   }
 
   const ephemeral = group.ephemeral || 0
+  const joinRequests = group.joinRequests || []
+  const joinRequestLabel = (r: (typeof joinRequests)[number]) => {
+    const c = db.getContact(r.jid) || (r.lid ? db.getContact(r.lid) : undefined) || (r.phone ? db.getContact(`${r.phone}@s.whatsapp.net`) : undefined)
+    return (
+      r.name ||
+      r.notify ||
+      (c ? contactDisplayName(c) : '') ||
+      (r.phone ? formatPhone(r.phone) : formatPhone(jidUser(r.lid || r.jid)))
+    )
+  }
+  const joinRequestMethodText = (r: (typeof joinRequests)[number]) => {
+    if (r.method === 'invite_link') return '通过邀请链接申请'
+    if (r.method === 'linked_group_join') return '通过关联群组申请'
+    if (r.method === 'non_admin_add') return '由群成员邀请加入'
+    return '申请加入群聊'
+  }
+  const handleJoinRequest = (r: (typeof joinRequests)[number], action: 'approve' | 'reject') => {
+    const label = joinRequestLabel(r)
+    void run(
+      () => wa.updateGroupJoinRequests(chat.jid, [r.jid], action),
+      action === 'approve' ? `已批准 ${label} 加入群组` : `已拒绝 ${label} 的加入请求`,
+    )
+  }
 
   const memberMenuItems = (p: GroupParticipantDTO): MenuItem[] => {
     const items: MenuItem[] = []
@@ -461,6 +487,105 @@ function GroupInfo({ chat }: { chat: ChatDTO }) {
           <div className={cn('whitespace-pre-wrap break-words text-[14px]', !group.description && 'italic text-[var(--text-muted)]')}>{group.description || '暂无描述'}</div>
         )}
       </div>
+
+      {/* Pending join-approval requests (when "需要管理员批准后加入" is enabled) */}
+      {group.joinApproval && (
+        <div className="border-b border-[var(--border-color)] px-5 py-4">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)]">
+              <UserCheck size={14} /> 待批准请求
+              <span
+                className={cn(
+                  'inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1.5 text-[10.5px] font-semibold leading-none',
+                  joinRequests.length ? 'bg-[var(--accent)] text-white' : 'bg-[var(--bg-hover)] text-[var(--text-secondary)]',
+                )}
+              >
+                {joinRequests.length}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {amAdmin && joinRequests.length > 1 && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    void run(
+                      () => wa.updateGroupJoinRequests(chat.jid, joinRequests.map((r) => r.jid), 'approve'),
+                      '已批准全部加入请求',
+                    )
+                  }
+                  className="rounded-full bg-[var(--accent-soft)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--accent-2)] hover:brightness-110 disabled:opacity-50"
+                >
+                  全部批准
+                </button>
+              )}
+              <button
+                type="button"
+                title="刷新待批准请求"
+                aria-label="刷新待批准请求"
+                onClick={() => void wa.fetchGroupJoinRequests(chat.jid).catch(() => {})}
+                className="rounded-full p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+              >
+                <RefreshCw size={13} />
+              </button>
+            </div>
+          </div>
+          {joinRequests.length === 0 ? (
+            <div className="rounded-xl bg-[var(--bg-input)]/40 px-3 py-3 text-center text-[12px] text-[var(--text-secondary)]">
+              暂无待批准的加入请求
+            </div>
+          ) : (
+            <ul className="space-y-1.5">
+              {joinRequests.map((r) => {
+                const label = joinRequestLabel(r)
+                const contact = db.getContact(r.jid) || (r.lid ? db.getContact(r.lid) : undefined) || (r.phone ? db.getContact(`${r.phone}@s.whatsapp.net`) : undefined)
+                const phoneText = r.phone
+                  ? formatPhone(r.phone)
+                  : r.jid.endsWith('@s.whatsapp.net')
+                    ? formatPhone(jidUser(r.jid))
+                    : ''
+                return (
+                  <li
+                    key={r.jid}
+                    className="flex items-center gap-2.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-input)]/40 px-2.5 py-2"
+                  >
+                    <Avatar jid={r.jid} name={label} url={contact?.avatar} size={38} />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[13.5px] font-medium text-[var(--text-primary)]">{label}</div>
+                      <div className="truncate text-[11.5px] text-[var(--text-secondary)]">
+                        {joinRequestMethodText(r)}
+                        {phoneText ? ` · ${phoneText}` : ''}
+                      </div>
+                    </div>
+                    {amAdmin ? (
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleJoinRequest(r, 'approve')}
+                          className="inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--accent)] px-2.5 text-[11.5px] font-medium text-white hover:brightness-110 disabled:opacity-50"
+                        >
+                          <Check size={12} /> 批准
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleJoinRequest(r, 'reject')}
+                          className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--danger)]/50 px-2.5 text-[11.5px] font-medium text-[var(--danger)] hover:bg-[var(--danger)]/10 disabled:opacity-50"
+                        >
+                          <X size={12} /> 拒绝
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="shrink-0 text-[11px] text-[var(--text-muted)]">等待管理员审批</span>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+        </div>
+      )}
 
       {/* Settings */}
       <div className="border-b border-[var(--border-color)] px-5 py-2">

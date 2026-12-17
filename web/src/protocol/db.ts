@@ -910,6 +910,7 @@ export class AppDatabase {
       memberAddMode: !!meta.memberAddMode,
       ephemeral: meta.ephemeralDuration || undefined,
       participants,
+      joinRequests: meta.joinApprovalMode ? this.groups.get(jid)?.joinRequests : [],
       inviteCode: meta.inviteCode || this.groups.get(jid)?.inviteCode,
       createdAt: meta.creation || undefined,
       linkedParent: meta.linkedParent || undefined,
