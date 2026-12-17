@@ -41,6 +41,7 @@ import { wa } from '../../protocol/client'
 import { addStickerFromBlob } from '../../state/stickers'
 import { translateLangLabel } from '../../state/translate'
 import { formatBytes } from '../../protocol/media'
+import { parseIncoming } from '../../protocol/normalize'
 import {
   formatClock,
   formatDayLabel,
@@ -1359,7 +1360,31 @@ function groupReactions(msg: MessageDTO): Array<{ emoji: string; senders: string
 // ---------------------------------------------------------------------------
 
 export function SystemMessage({ msg, isGroup }: { msg: MessageDTO; isGroup: boolean }) {
-  const text = msg.content.systemText || msg.text || ''
+  // Re-derive stub text from the raw event so older stored messages pick up
+  // improved participant-name parsing/localization immediately.
+  const derivedText = (() => {
+    const raw = msg.raw
+    if (!raw?.messageStubType || msg.content.type !== 'system') return ''
+    try {
+      const group = db.getGroup(msg.chatJid)
+      const resolveName = (jid?: string, phone?: string) => {
+        const norm = jidNormalize(jid || '')
+        const p = group?.participants.find(
+          (pt) => (pt.jid && pt.jid === norm) || (pt.lid && pt.lid === norm) || (phone && pt.phone === phone),
+        )
+        const c = (p?.jid ? db.getContact(p.jid) : undefined) || db.getContact(norm) || (norm ? db.findContactByLidOrPhone(norm) : undefined)
+        return String(p?.name || p?.notify || c?.name || c?.notify || c?.username || c?.verifiedName || '').trim()
+      }
+      const parsed = parseIncoming(raw, { resolveName })
+      if ((parsed.action === 'system' || parsed.action === 'message') && parsed.content?.systemText) {
+        return parsed.content.systemText
+      }
+    } catch {
+      // fall back to stored text
+    }
+    return ''
+  })()
+  const text = derivedText || msg.content.systemText || msg.text || ''
   if (!text) return null
   const sender = senderLabel(msg, isGroup)
   const time = formatMsgTime(msg.ts)

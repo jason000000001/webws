@@ -587,12 +587,17 @@ export type ParsedIncoming =
   | { action: 'message'; content: MessageContent; text: string }
   | { action: 'system'; content: MessageContent; text: string }
 
-export function parseIncoming(msg: any): ParsedIncoming {
+export interface StubParseOptions {
+  /** Resolve a participant JID/phone (e.g. {"id":..,"phoneNumber":..} param) to a display name. */
+  resolveName?: (jid?: string, phone?: string) => string
+}
+
+export function parseIncoming(msg: any, opts?: StubParseOptions): ParsedIncoming {
   const outer = msg?.message
   // stub / system messages (no real content)
   if (!outer) {
     if (msg?.messageStubType) {
-      const content = stubContent(msg)
+      const content = stubContent(msg, opts)
       return { action: 'system', content, text: content.text || '' }
     }
     return { action: 'ignore' }
@@ -608,7 +613,7 @@ export function parseIncoming(msg: any): ParsedIncoming {
   const type = findContentType(inner)
   if (!type) {
     if (msg?.messageStubType) {
-      const content = stubContent(msg)
+      const content = stubContent(msg, opts)
       return { action: 'system', content, text: content.text || '' }
     }
     return { action: 'ignore' }
@@ -638,7 +643,7 @@ export function parseIncoming(msg: any): ParsedIncoming {
   const parsed = parseContentRaw(outer)
   if (parsed.content.type === 'unknown') {
     if (msg?.messageStubType) {
-      const content = stubContent(msg)
+      const content = stubContent(msg, opts)
       return { action: 'system', content, text: content.text || '' }
     }
     return { action: 'ignore' }
@@ -706,99 +711,168 @@ export function previewFromQuotedMessage(quotedMessage: any): MessagePreview | n
   }
 }
 
-function stubContent(msg: any): MessageContent {
+interface StubParticipant {
+  jid?: string
+  phone?: string
+  name?: string
+}
+
+/** Parse a group-event stub parameter, which may be a JID, phone, or JSON participant object. */
+function parseStubParticipant(p: any): StubParticipant | null {
+  if (p === null || p === undefined) return null
+  if (typeof p === 'object') {
+    const obj: any = p
+    const rawJid = obj.phoneNumber || obj.pn || obj.id || obj.lid || obj.jid || obj.userJid || undefined
+    const rawPhone = obj.phoneNumber || obj.phone || obj.pn || undefined
+    const jid = rawJid ? jidNormalize(String(rawJid)) : undefined
+    const phone = rawPhone ? String(rawPhone).replace(/\D/g, '') || undefined : jid?.endsWith('@s.whatsapp.net') ? jidUser(jid) : undefined
+    const name = obj.name || obj.notify || obj.verifiedName || undefined
+    return { jid, phone, name: name ? String(name) : undefined }
+  }
+  const s = String(p).trim()
+  if (!s) return null
+  if (s.startsWith('{') || s.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(s)
+      if (Array.isArray(parsed)) return parsed.length ? parseStubParticipant(parsed[0]) : null
+      return parseStubParticipant(parsed)
+    } catch {
+      // fall through to plain-string handling
+    }
+  }
+  if (s.includes('@')) {
+    const jid = jidNormalize(s)
+    return { jid, phone: jid.endsWith('@s.whatsapp.net') ? jidUser(jid) : undefined }
+  }
+  if (/^\+?\d{5,}$/.test(s)) return { phone: s.replace(/\D/g, '') }
+  return { name: s }
+}
+
+/** Turn a stub participant parameter into a user-facing display label. */
+function stubParamLabel(p: any, opts?: StubParseOptions): string {
+  const info = parseStubParticipant(p)
+  if (!info) return ''
+  const candidates: string[] = []
+  if (info.jid) candidates.push(info.jid)
+  if (info.phone) candidates.push(`${info.phone}@s.whatsapp.net`)
+  if (opts?.resolveName) {
+    for (const c of candidates) {
+      try {
+        const resolved = opts.resolveName(c, info.phone)
+        if (resolved && resolved.trim()) return resolved.trim()
+      } catch {
+        // ignore resolver failures
+      }
+    }
+  }
+  if (info.name) return info.name
+  if (info.phone) return `+${info.phone}`
+  if (info.jid) {
+    const u = jidUser(info.jid)
+    return u ? `+${u}` : info.jid
+  }
+  return ''
+}
+
+function stubParamLabels(params: any[], opts?: StubParseOptions): string {
+  const labels = params.map((p) => stubParamLabel(p, opts)).filter(Boolean)
+  return labels.length ? labels.join('、') : '某位成员'
+}
+
+function stubContent(msg: any, opts?: StubParseOptions): MessageContent {
   const stub = toNumber(msg.messageStubType)
-  const params: string[] = Array.isArray(msg.messageStubParameters) ? msg.messageStubParameters.map((p: any) => String(p)) : []
+  const rawParams: any[] = Array.isArray(msg.messageStubParameters) ? msg.messageStubParameters : []
+  const params: string[] = rawParams.map((p: any) => {
+    if (p && typeof p === 'object') return stubParamLabel(p, opts) || String(p)
+    const s = String(p ?? '')
+    if (s.startsWith('{') || s.startsWith('[')) return stubParamLabel(p, opts) || s
+    return s
+  })
   const icon = 'ℹ️'
   let text = ''
   switch (stub) {
     case 1:
-      text = 'This message was deleted'
+      text = '此消息已删除'
       break
     case 2:
     case 3:
     case 68:
-      text = 'Waiting for this message'
+      text = '等待接收此消息…'
       break
-    case 20:
-      text = `created group "${params[1] || params[0] || ''}"`
+    case 20: {
+      const subject = rawParams.length > 1 ? params[1] : params[0]
+      text = `创建了群聊「${subject || '群聊'}」`
       break
+    }
     case 21:
-      text = `changed the subject to "${params[0] || ''}"`
+      text = `将群名称修改为「${params[0] || ''}」`
       break
     case 22:
-      text = "changed this group's icon"
+      text = '修改了群头像'
       break
     case 23:
-      text = 'changed the group invite link'
+      text = '修改了群邀请链接'
       break
     case 24:
-      text = 'changed the group description'
+      text = '修改了群描述'
       break
     case 25:
-      text = params[0] === 'off' ? 'allowed all members to edit group info' : 'changed settings so only admins can edit group info'
+      text = params[0] === 'off' ? '允许所有成员编辑群信息' : '修改群信息权限为仅管理员可编辑'
       break
     case 26:
-      text = params[0] === 'off' ? 'allowed all members to send messages' : 'changed settings so only admins can send messages'
+      text = params[0] === 'off' ? '允许所有成员发送消息' : '修改发言权限为仅管理员可发言'
       break
     case 27:
-      text = `${params.map(jidLabel).join(', ')} added`
+      text = `邀请 ${stubParamLabels(rawParams, opts)} 加入了群聊`
       break
     case 28:
-      text = `${params.map(jidLabel).join(', ')} removed`
+      text = `将 ${stubParamLabels(rawParams, opts)} 移出群聊`
       break
     case 29:
-      text = `${params.map(jidLabel).join(', ')} promoted to admin`
+      text = `将 ${stubParamLabels(rawParams, opts)} 设为管理员`
       break
     case 30:
-      text = `${params.map(jidLabel).join(', ')} demoted from admin`
+      text = `取消了 ${stubParamLabels(rawParams, opts)} 的管理员`
       break
     case 31:
-      text = `${params.map(jidLabel).join(', ')} invited`
+      text = `邀请 ${stubParamLabels(rawParams, opts)} 加入群聊`
       break
     case 32:
-      text = `${params.map(jidLabel).join(', ')} left`
+      text = '退出了群聊'
       break
     case 33:
     case 42:
-      text = `changed their phone number to ${params[1] || params[0] || ''}`
+      text = `更换了手机号 ${params[1] || params[0] || ''}`.trim()
       break
     case 40:
     case 45:
-      text = 'Missed voice call'
+      text = '未接语音通话'
       break
     case 41:
     case 46:
-      text = 'Missed video call'
+      text = '未接视频通话'
       break
     case 43:
-      text = 'deleted this group'
+      text = '解散了群聊'
       break
-    case 71:
-      text = `${params[0] ? params[0] : 'Someone'} joined using an invite link`
+    case 71: {
+      const who = rawParams.length ? stubParamLabels(rawParams, opts) : '有人'
+      text = `${who} 通过邀请链接加入了群聊`
       break
+    }
     case 72: {
-      const secs = Number(params[0]) || 0
-      text = secs === 0 ? 'turned off disappearing messages' : `set disappearing messages to ${formatDuration(secs)}`
+      const secs = Number(rawParams[0]) || 0
+      text = secs === 0 ? '关闭了阅后即焚' : `将阅后即焚设置为 ${formatDuration(secs)}`
       break
     }
     case 122:
-      text = 'blocked this contact'
+      text = '屏蔽了此联系人'
       break
     default:
       text = ''
       break
   }
   return { type: 'system', systemText: text || undefined, systemIcon: icon }
-}
-
-function jidLabel(p: string): string {
-  if (!p) return ''
-  if (p.includes('@')) {
-    const u = jidUser(p)
-    return u ? `+${u}` : p
-  }
-  return p
 }
 
 export function formatDuration(seconds: number): string {

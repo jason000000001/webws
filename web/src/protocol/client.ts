@@ -1180,6 +1180,44 @@ export class WaClient {
     return pn
   }
 
+  /** Resolve group-event stub participants (JIDs/phones from JSON params) to display names. */
+  private makeStubNameResolver(chatJid?: string): (jid?: string, phone?: string) => string {
+    const group = chatJid && jidIsGroup(chatJid) ? this.db.getGroup(chatJid) : undefined
+    return (jid?: string, phone?: string): string => {
+      const norm = jidNormalize(jid || '')
+      const candidates: string[] = []
+      if (norm) candidates.push(norm)
+      if (phone) {
+        const pn = `${phone}@s.whatsapp.net`
+        if (!candidates.includes(pn)) candidates.push(pn)
+      }
+      if (group) {
+        const p = group.participants.find(
+          (pt) =>
+            (pt.jid && candidates.includes(pt.jid)) ||
+            (pt.lid && candidates.includes(pt.lid)) ||
+            (phone && pt.phone === phone),
+        )
+        if (p) {
+          const contact = this.db.getContact(p.jid) || (p.lid ? this.db.getContact(p.lid) : undefined)
+          const name = p.name || p.notify || contact?.name || contact?.notify || contact?.username || contact?.verifiedName || ''
+          if (name.trim()) return name.trim()
+        }
+      }
+      for (const c of candidates) {
+        const contact = this.db.getContact(c)
+        const name = contact?.name || contact?.notify || contact?.username || contact?.verifiedName || ''
+        if (name.trim()) return name.trim()
+      }
+      if (norm.endsWith('@lid')) {
+        const c = this.db.findContactByLidOrPhone(norm)
+        const name = c?.name || c?.notify || c?.username || c?.verifiedName || ''
+        if (name.trim()) return name.trim()
+      }
+      return ''
+    }
+  }
+
   private async handleIncomingWA(msg: any, type: string) {
     const key = msg?.key
     if (!key?.remoteJid || !key.id) return
@@ -1199,7 +1237,9 @@ export class WaClient {
       }
       return
     }
-    const parsed = parseIncoming(msg)
+    const parsed = parseIncoming(msg, {
+      resolveName: this.makeStubNameResolver(jidNormalize(key.remoteJid || '')),
+    })
     if (parsed.action === 'ignore') {
       const outer = msg?.message
       this.diag(
@@ -1650,7 +1690,9 @@ export class WaClient {
         const dto = this.dtoFromHistoryMessage(wm, meJid)
         if (dto === 'revoke') {
           const key = wm.key
-          const parsed = parseIncoming(wm)
+          const parsed = parseIncoming(wm, {
+            resolveName: this.makeStubNameResolver(jidNormalize(wm.key?.remoteJid || '')),
+          })
           if (parsed.action === 'revoke' && parsed.targetId) {
             const remote = jidNormalize(key.remoteJid)
             const chatJid = remote === 'status@broadcast' ? remote : jidNormalize(key.remoteJidAlt && remote.endsWith('@lid') ? key.remoteJidAlt : remote)
@@ -1719,7 +1761,9 @@ export class WaClient {
   private dtoFromHistoryMessage(wm: any, meJid: string): MessageDTO | 'revoke' | null {
     const key = wm?.key
     if (!key?.remoteJid || !key.id) return null
-    const parsed = parseIncoming(wm)
+    const parsed = parseIncoming(wm, {
+      resolveName: this.makeStubNameResolver(jidNormalize(wm?.key?.remoteJid || '')),
+    })
     if (parsed.action === 'ignore') return null
     if (parsed.action === 'reaction') return null
     if (parsed.action === 'revoke') return 'revoke'
