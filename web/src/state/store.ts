@@ -785,7 +785,14 @@ export const useUi = create<UiState>((set, get) => ({
     if (!db.getChat(norm)) {
       const contact = db.getContact(norm)
       const isGroup = norm.endsWith('@g.us')
-      await db.upsertChat(norm, { type: isGroup ? 'group' : 'dm', name: contact?.name || contact?.notify || undefined })
+      const now = Math.floor(Date.now() / 1000)
+      await db.upsertChat(norm, {
+        type: isGroup ? 'group' : 'dm',
+        name: contact?.name || contact?.notify || undefined,
+        // Mark proactively-created direct chats as existing so a later first incoming
+        // message doesn't also count as a passive visitor.
+        ...(isGroup ? {} : { lastMsgAt: now }),
+      })
       // Proactively creating a new non-group conversation counts as 圈粉.
       if (!isGroup && norm !== 'status@broadcast' && !norm.endsWith('@newsletter') && !norm.endsWith('@broadcast')) {
         void db.recordGrowth('outbound').catch(() => {})

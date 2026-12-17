@@ -102,6 +102,8 @@ export class WaClient {
   private auth: BrowserAuthState | null = null
   private logger = pino({ level: 'warn' })
   private events = new Emitter()
+  /** Guards against double-counting the same message as a new visitor when events race. */
+  private growthSeen = new Set<string>()
   private snapshot: ConnectionSnapshot = { status: 'loading' }
   private reconnectTimer: any = null
   private reconnectAttempts = 0
@@ -1289,9 +1291,21 @@ export class WaClient {
       // nothing
     }
 
+    // Determine whether this incoming direct message starts a brand-new conversation.
+    // Baileys' chats.update event can run before messages.upsert and create a bare
+    // placeholder chat row (lastMsgAt=0, no messages) for the same incoming message,
+    // so a present chat row alone does not mean the conversation already existed.
+    const priorChat = this.db.getChat(chatJid)
+    const priorHasConversation =
+      !!priorChat &&
+      ((priorChat.lastMsgAt || 0) > 0 ||
+        (this.db.getCachedMessages(chatJid)?.length || 0) > 0 ||
+        !!priorChat.lastMsgText)
+    const isNewInbound =
+      isDirect && !fromMe && !priorHasConversation && (type === 'notify' || (type === 'append' && recentForStats))
+
     // ensure chat row exists
-    let chat = this.db.getChat(chatJid)
-    const chatWasMissing = !chat
+    let chat = priorChat
     if (!chat) {
       const initialName =
         chatJid === 'status@broadcast'
@@ -1311,11 +1325,6 @@ export class WaClient {
           await this.db.upsertChat(chatJid, { name: msg.pushName })
         }
       }
-    }
-    // Passive new visitor: first direct message from a chat that didn't exist before.
-    if (chatWasMissing && isDirect && !fromMe && (type === 'notify' || (type === 'append' && recentForStats))) {
-      void this.db.recordGrowth('inbound').catch(() => {})
-      this.diag(`growth inbound +1 chat=${chatJid}`)
     }
 
     const senderName = fromMe
@@ -1346,6 +1355,18 @@ export class WaClient {
       }
       this.diag(`duplicate id=${key.id} chat=${chatJid} fromMe=${fromMe} type=${existing.content.type}`)
       return
+    }
+    if (isNewInbound) {
+      const gk = `${chatJid}:${key.id}`
+      if (!this.growthSeen.has(gk)) {
+        this.growthSeen.add(gk)
+        if (this.growthSeen.size > 800) {
+          const first = this.growthSeen.values().next().value
+          if (first) this.growthSeen.delete(first)
+        }
+        void this.db.recordGrowth('inbound').catch(() => {})
+        this.diag(`growth inbound +1 chat=${chatJid}`)
+      }
     }
     this.diag(`store id=${key.id} chat=${chatJid} fromMe=${fromMe} type=${content.type} action=${parsed.action}`)
 
