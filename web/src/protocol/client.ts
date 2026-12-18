@@ -114,6 +114,8 @@ export class WaClient {
   private loggingOut = false
   private initPromise: Promise<void> | null = null
   private presences = new Map<string, PresenceInfo>()
+  private privacyCache: Record<string, string> | null = null
+  private linkPreviewsDisabled = false
   private blocked = new Set<string>()
   private avatarJobRunning = false
   private syncProgress: { active: boolean; progress?: number | null; phase?: string | null; done?: boolean } = { active: false }
@@ -218,6 +220,11 @@ export class WaClient {
       blo = undefined
     }
     if (Array.isArray(blo)) this.blocked = new Set(blo)
+    try {
+      this.linkPreviewsDisabled = !!(await this.db.getMeta<boolean>('linkPreviewsDisabled'))
+    } catch {
+      this.linkPreviewsDisabled = false
+    }
 
     // A session is established once we have our own JID. Note: QR pairing in
     // Baileys 7 does not set `creds.registered` (only phone pairing-code does),
@@ -890,6 +897,23 @@ export class WaClient {
       }
       void this.db.setMeta('blocklist', [...this.blocked])
       this.events.emit('blocklist', [...this.blocked])
+    })
+
+    sock.ev.on('settings.update', (update: any) => {
+      if (!isCurrent()) return
+      try {
+        if (update?.setting === 'disableLinkPreviews') {
+          this.linkPreviewsDisabled = !!update?.value?.isPreviewsDisabled
+          void this.db.setMeta('linkPreviewsDisabled', this.linkPreviewsDisabled).catch(() => {})
+        } else if (update?.setting === 'statusPrivacy') {
+          // Status/story audience is stored in app state; keep a mirror for UI info.
+          const list = Array.isArray(update?.value?.list) ? update.value.list : []
+          const mode = list.length > 0 ? 'contact_blacklist' : 'all'
+          this.privacyCache = { ...(this.privacyCache || {}), statusview: mode }
+        }
+      } catch {
+        // ignore
+      }
     })
 
     sock.ev.on('lid-mapping.update', async (mapping: any) => {
@@ -2106,6 +2130,114 @@ export class WaClient {
       this.diag(`typing-send jid=${chatJid} target=${target} state=${state} from=${target.endsWith('@lid') ? me?.lid || '' : me?.id || ''}`)
     } catch (err: any) {
       this.diag(`typing-send jid=${chatJid} state=${state} err=${String(err?.message || err)}`)
+    }
+  }
+
+  private withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(message)), ms)
+      p.then(
+        (v) => {
+          clearTimeout(timer)
+          resolve(v)
+        },
+        (e) => {
+          clearTimeout(timer)
+          reject(e)
+        },
+      )
+    })
+  }
+
+  async fetchPrivacySettings(): Promise<{ settings: Record<string, string>; linkPreviewsDisabled: boolean }> {
+    const sock = this.requireSock()
+    const settings = await this.withTimeout(sock.fetchPrivacySettings(true), 12000, '读取隐私设置超时，请检查网络后重试')
+    this.privacyCache = { ...(settings || {}) }
+    return {
+      settings: { ...(settings || {}) },
+      linkPreviewsDisabled: this.linkPreviewsDisabled,
+    }
+  }
+
+  async updatePrivacySetting(
+    key: string,
+    value: string | boolean,
+  ): Promise<{ settings: Record<string, string>; linkPreviewsDisabled: boolean }> {
+    const sock = this.requireSock()
+    if (key === 'disableLinkPreviews') {
+      const disabled = !!value
+      try {
+        await this.withTimeout(sock.updateDisableLinkPreviewsPrivacy(disabled), 12000, '更新链接预览设置超时，请重试')
+      } catch (err: any) {
+        if (/app state key/i.test(String(err?.message || err))) {
+          throw new Error('当前账号尚未完成应用状态同步，暂不能修改链接预览设置')
+        }
+        throw err
+      }
+      this.linkPreviewsDisabled = disabled
+      await this.db.setMeta('linkPreviewsDisabled', disabled).catch(() => {})
+      return {
+        settings: { ...(this.privacyCache || {}) },
+        linkPreviewsDisabled: this.linkPreviewsDisabled,
+      }
+    }
+    const v = String(value)
+    let updatePromise: Promise<any>
+    switch (key) {
+      case 'last':
+        updatePromise = sock.updateLastSeenPrivacy(v)
+        break
+      case 'online':
+        updatePromise = sock.updateOnlinePrivacy(v)
+        break
+      case 'profile':
+        updatePromise = sock.updateProfilePicturePrivacy(v)
+        break
+      case 'status':
+        updatePromise = sock.updateStatusPrivacy(v)
+        break
+      case 'readreceipts':
+        updatePromise = sock.updateReadReceiptsPrivacy(v)
+        break
+      case 'groupadd':
+        updatePromise = sock.updateGroupsAddPrivacy(v)
+        break
+      case 'calladd':
+        updatePromise = sock.updateCallPrivacy(v)
+        break
+      case 'messages':
+        updatePromise = sock.updateMessagesPrivacy(v)
+        break
+      default:
+        // Categories without a dedicated Baileys helper (e.g. statusview) use
+        // the same official privacy IQ stanza.
+        updatePromise = sock.query({
+          tag: 'iq',
+          attrs: { xmlns: 'privacy', to: 's.whatsapp.net', type: 'set' },
+          content: [
+            {
+              tag: 'privacy',
+              attrs: {},
+              content: [{ tag: 'category', attrs: { name: key, value: v } }],
+            },
+          ],
+        })
+        break
+    }
+    await this.withTimeout(updatePromise, 12000, '更新隐私设置超时，请重试')
+    // fetchPrivacySettings(true) also refreshes Baileys' cached privacy map
+    // (used when deciding read-receipt types).
+    let settings: Record<string, string> = {}
+    try {
+      settings = (await this.withTimeout(sock.fetchPrivacySettings(true), 10000, 'refresh privacy timeout')) || {}
+    } catch {
+      settings = { ...(this.privacyCache || {}), [key]: v }
+    }
+    this.privacyCache = { ...(settings || {}) }
+    this.diag(`privacy-update ${key}=${v}`)
+    return {
+      settings: { ...(settings || {}) },
+      linkPreviewsDisabled: this.linkPreviewsDisabled,
     }
   }
 
