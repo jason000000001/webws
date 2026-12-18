@@ -10,6 +10,7 @@ import { db, type DbEvent } from '../protocol/db'
 import { wa, type WaClient } from '../protocol/client'
 import { previewText } from '../protocol/normalize'
 import { initTabLock, type TabRole } from './tabLock'
+import { accountUidFromMe, contactIdFromJid, reportActiveFan } from './backend'
 import {
   getNotificationSupport,
   playBeep,
@@ -848,6 +849,21 @@ export const useUi = create<UiState>((set, get) => ({
       // Proactively creating a new non-group conversation counts as 圈粉.
       if (!isGroup && norm !== 'status@broadcast' && !norm.endsWith('@newsletter') && !norm.endsWith('@broadcast')) {
         void db.recordGrowth('outbound').catch(() => {})
+        try {
+          const activeId = get().activeAccountId
+          const client = activeId ? accounts.getClient(activeId) : null
+          const me: any = client?.getSnapshot().me || get().me
+          const uid = accountUidFromMe(me)
+          const contact = db.getContact(norm)
+          const contactId = contactIdFromJid(norm, contact?.phone)
+          if (uid && contactId) {
+            void reportActiveFan({ uid, contactId, message: '' }).catch((err) =>
+              console.warn('[fan] report active failed', err),
+            )
+          }
+        } catch (err) {
+          console.warn('[fan] report active failed', err)
+        }
       }
     }
     set({ modal: null })

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
-import { Moon, Sun, Volume2, Bell, Trash2, Info } from 'lucide-react'
+import { Moon, Sun, Volume2, Bell, Trash2, Info, LogOut } from 'lucide-react'
 import { useUi } from '../../state/store'
+import { getCachedAuthUser, logoutBackend } from '../../state/backend'
 import {
   getNotificationSupport,
   playBeep,
@@ -179,9 +180,30 @@ export function SettingsModal() {
           </div>
         </section>
 
+        {/* System account */}
+        <section>
+          <h3 className="mb-3 text-[13px] font-medium uppercase tracking-wide text-[var(--text-secondary)]">系统账号</h3>
+          <div className="flex items-center justify-between gap-3 rounded-xl bg-[var(--bg-panel)] px-4 py-3">
+            <div className="min-w-0">
+              <div className="truncate text-sm">{getCachedAuthUser()?.userName || getCachedAuthUser()?.account || '已登录'}</div>
+              <div className="text-[12px] text-[var(--text-secondary)]">系统登录凭证保存在本机，退出后需重新登录</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (!confirm('退出当前系统登录？')) return
+                void logoutBackend().finally(() => location.reload())
+              }}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--danger)]/50 px-3 py-1.5 text-[12.5px] text-[var(--danger)] hover:bg-red-500/10"
+            >
+              <LogOut size={14} /> 退出登录
+            </button>
+          </div>
+        </section>
+
         {/* System data */}
         <section>
-          <h3 className="mb-3 text-[13px] font-medium uppercase tracking-wide text-[var(--text-secondary)]">数据与缓存</h3>
+          <h3 className="mb-3 text-[13px] font-medium tracking-wide text-[var(--text-secondary)]">数据与缓存</h3>
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-3 rounded-xl bg-[var(--bg-panel)] px-4 py-3">
               <div>

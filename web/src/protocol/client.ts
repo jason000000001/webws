@@ -6,6 +6,7 @@ import { Buffer } from 'buffer'
 import pino from 'pino'
 import { loadBaileys, type BaileysModule } from './loader'
 import { createBrowserAuthState, type BrowserAuthState } from './authState'
+import { accountUidFromMe, contactIdFromJid, reportActiveFan, reportPassiveFan } from '../state/backend'
 import { chatTypeOf, contactDisplayName, type AppDatabase } from './db'
 import { getGroupSendRestriction } from './groupPermissions'
 import {
@@ -1278,6 +1279,37 @@ export class WaClient {
   }
 
   // ------------------------------------------------------------------ incoming messages
+  private currentAccountUid(): string {
+    const me: any = this.snapshot.me || this.meFromSocket() || this.auth?.state?.creds?.me || null
+    if (!me) return ''
+    return accountUidFromMe({ phone: me.phone, jid: me.jid || me.id || '', lid: me.lid })
+  }
+
+  /** Report a new inbound direct conversation (来访 +1) to the backend. */
+  private reportInboundFan(chatJid: string, pushname?: string) {
+    const uid = this.currentAccountUid()
+    if (!uid) return
+    const c = this.db.getContact(chatJid)
+    const contactId = contactIdFromJid(chatJid, c?.phone)
+    if (!contactId) return
+    const push = String(pushname || c?.notify || c?.name || '').trim()
+    void reportPassiveFan({ uid, contactId, pushname: push === '~' ? '' : push }).catch((err) =>
+      console.warn('[fan] report passive failed', err),
+    )
+  }
+
+  /** Report a new outbound direct conversation/contact (主动圈粉 +1) to the backend. */
+  private reportOutboundFan(chatJid: string, message?: string) {
+    const uid = this.currentAccountUid()
+    if (!uid) return
+    const c = this.db.getContact(chatJid)
+    const contactId = contactIdFromJid(chatJid, c?.phone)
+    if (!contactId) return
+    void reportActiveFan({ uid, contactId, message: message || '' }).catch((err) =>
+      console.warn('[fan] report active failed', err),
+    )
+  }
+
   /** Append a compact diagnostic line to the in-page ring buffer (window.__WEBWS_LOGS__). */
   private diag(line: string) {
     try {
@@ -1556,6 +1588,7 @@ export class WaClient {
           if (first) this.growthSeen.delete(first)
         }
         void this.db.recordGrowth('inbound').catch(() => {})
+        this.reportInboundFan(chatJid, msg.pushName)
         this.diag(`growth inbound +1 chat=${chatJid}`)
       }
     }
@@ -2375,7 +2408,10 @@ export class WaClient {
         name: jidIsGroup(chatJid) ? g?.subject : c ? contactDisplayName(c) : jidToPhone(chatJid) ? formatPhone(jidToPhone(chatJid)) : jidUser(chatJid),
       })
       // Proactively starting a brand-new direct conversation counts as 圈粉.
-      if (type === 'dm') void this.db.recordGrowth('outbound').catch(() => {})
+      if (type === 'dm') {
+        void this.db.recordGrowth('outbound').catch(() => {})
+        this.reportOutboundFan(chatJid)
+      }
     }
   }
 
@@ -3434,6 +3470,7 @@ export class WaClient {
               })
               await this.ensureContactInChatList(pnJid, digits, savedName)
               await this.db.recordGrowth('outbound').catch(() => {})
+              this.reportOutboundFan(pnJid, savedName)
               status = 'added'
             }
           }

@@ -1,6 +1,8 @@
-import React, { useEffect, useMemo } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import { Lock, MessageSquare, MonitorSmartphone, RefreshCw } from 'lucide-react'
 import { useUi } from './state/store'
+import { clearAuthStorage, verifyStoredSession } from './state/backend'
+import { LoginPage } from './ui/LoginPage'
 import { takeOverTab } from './state/tabLock'
 import { wa } from './protocol/client'
 import { AccountRail } from './ui/Rail'
@@ -27,6 +29,61 @@ import { IncomingCallBanner } from './ui/IncomingCallBanner'
 import { Spinner, Toasts, cn } from './ui/common'
 
 export function App() {
+  const [authState, setAuthState] = useState<'checking' | 'login' | 'authed'>('checking')
+  const [authNotice, setAuthNotice] = useState<string | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    const check = async () => {
+      try {
+        const res = await verifyStoredSession()
+        if (!alive) return
+        if (res.user || res.offline) setAuthState('authed')
+        else setAuthState('login')
+      } catch {
+        if (alive) setAuthState('login')
+      }
+    }
+    void check()
+    const onExpired = () => {
+      clearAuthStorage()
+      setAuthNotice('登录已过期，请重新登录')
+      setAuthState('login')
+    }
+    window.addEventListener('webws:auth-expired', onExpired)
+    return () => {
+      alive = false
+      window.removeEventListener('webws:auth-expired', onExpired)
+    }
+  }, [])
+
+  if (authState === 'checking') {
+    return (
+      <div className="login-shell flex h-full w-full flex-col items-center justify-center gap-4 text-white/60">
+        <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[#25d366]/15 text-[#7ef0b4]">
+          <Spinner size={26} />
+        </div>
+        <div className="text-sm tracking-wide">正在验证登录状态…</div>
+      </div>
+    )
+  }
+
+  if (authState === 'login') {
+    return (
+      <LoginPage
+        initialError={authNotice}
+        onSuccess={() => {
+          setAuthNotice(null)
+          setAuthState('authed')
+        }}
+      />
+    )
+  }
+
+  return <Workspace />
+}
+
+function Workspace() {
   const booted = useUi((s) => s.booted)
   const tabRole = useUi((s) => s.tabRole)
   const view = useUi((s) => s.view)

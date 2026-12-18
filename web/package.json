@@ -1,6 +1,6 @@
 {
   "name": "web",
-  "version": "0.7.47",
+  "version": "0.7.48",
   "private": true,
   "type": "module",
   "scripts": {
@@ -26,6 +26,7 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "readable-stream": "^4.8.0",
+    "sm-crypto": "^0.3.13",
     "util": "^0.12.5",
     "zustand": "^5.1.0"
   },

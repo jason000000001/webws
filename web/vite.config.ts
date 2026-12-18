@@ -280,6 +280,16 @@ export default defineConfig({
   server: {
     host: '127.0.0.1',
     port: 5173,
+    proxy: {
+      '/api': {
+        target: process.env.WEBWS_BACKEND || 'http://127.0.0.1:49593',
+        changeOrigin: true,
+      },
+      '/health': {
+        target: process.env.WEBWS_BACKEND || 'http://127.0.0.1:49593',
+        changeOrigin: true,
+      },
+    },
   },
   build: {
     target: 'es2022',

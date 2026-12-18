@@ -32,6 +32,8 @@ import type { ChatDTO, ContactDTO, GroupDTO, GroupParticipantDTO, MessageDTO } f
 import { Avatar, IconBtn, Modal, Spinner, Toggle, cn, formatFullTime } from './common'
 import { ContextMenu, type MenuItem } from './ContextMenu'
 import { AvatarEditorModal } from './modals/AvatarEditorModal'
+import { ContactProfileModal } from './modals/ContactProfileModal'
+import { accountUidFromMe, contactIdFromJid, fetchContactProfile, type ContactProfile } from '../state/backend'
 
 export function InfoPanel() {
   const chat = useActiveChat()
@@ -71,6 +73,9 @@ function ContactInfo({ chat }: { chat: ChatDTO }) {
   const [loading, setLoading] = useState(false)
   const [adding, setAdding] = useState(false)
   const [localAbout, setLocalAbout] = useState<string | undefined>(chat.about)
+  const [profile, setProfile] = useState<ContactProfile | null>(null)
+  const [profileLoading, setProfileLoading] = useState(false)
+  const [profileEditOpen, setProfileEditOpen] = useState(false)
 
   const contact = useMemo(() => contacts.find((c) => c.jid === chat.jid) || db.getContact(chat.jid), [contacts, chat.jid])
   const savedContact = db.getContact(chat.jid)
@@ -80,6 +85,63 @@ function ContactInfo({ chat }: { chat: ChatDTO }) {
   const name = chatDisplayName(chat)
   const phone = contact?.phone || chat.phone || (chat.jid.endsWith('@s.whatsapp.net') ? jidUser(chat.jid) : '')
   const about = localAbout ?? contact?.status ?? chat.about ?? ''
+
+  const uid = useMemo(() => accountUidFromMe(me), [me])
+  const contactId = useMemo(() => contactIdFromJid(chat.jid, phone), [chat.jid, phone])
+  const isDirectChat = chat.type === 'dm'
+
+  useEffect(() => {
+    let cancelled = false
+    if (!uid || !contactId || !isDirectChat) {
+      setProfile(null)
+      return
+    }
+    setProfileLoading(true)
+    fetchContactProfile(uid, contactId)
+      .then((p) => {
+        if (!cancelled) setProfile(p)
+      })
+      .catch(() => {
+        if (!cancelled) setProfile(null)
+      })
+      .finally(() => {
+        if (!cancelled) setProfileLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [uid, contactId, isDirectChat, chat.jid])
+
+  const hasCustomInfo =
+    !!profile &&
+    (!!profile.Remark?.NickName ||
+      typeof profile.Remark?.Age === 'number' ||
+      !!profile.Remark?.Gender ||
+      !!profile.Remark?.Region ||
+      !!profile.Remark?.Note ||
+      Object.keys(profile.Remark?.Extra || {}).length > 0 ||
+      (profile.Groups?.length || 0) > 0)
+
+  const saveLocalRemarkName = async (saved: ContactProfile) => {
+    setProfile(saved)
+    setProfileEditOpen(false)
+    toast('联系人自定义信息已保存', 'success')
+    const remarkNick = String(saved.Remark?.NickName || '').trim()
+    if (remarkNick && remarkNick !== String(db.getContact(chat.jid)?.name || '')) {
+      try {
+        await db.upsertContact({
+          jid: chat.jid,
+          phone: contact?.phone || phone || undefined,
+          ...(contact?.lid ? { lid: contact.lid } : {}),
+          name: remarkNick,
+        })
+        await db.updateChat(chat.jid, { name: remarkNick })
+        await useUi.getState().refreshChats()
+      } catch {
+        // local name sync is best effort
+      }
+    }
+  }
 
   const addAsContact = async () => {
     if (adding) return
@@ -123,6 +185,7 @@ function ContactInfo({ chat }: { chat: ChatDTO }) {
   }
 
   return (
+    <>
     <div className="pb-8">
       <div className="flex flex-col items-center border-b border-[var(--border-color)] px-6 py-7">
         <Avatar jid={chat.jid} name={name} url={chat.avatar} size={132} onClick={() => void run(() => wa.refreshAvatar(chat.jid, true))} />
@@ -139,6 +202,84 @@ function ContactInfo({ chat }: { chat: ChatDTO }) {
             {loading && <Loader2 size={13} className="animate-spin text-[var(--text-muted)]" />}
           </div>
           <div className="whitespace-pre-wrap break-words text-[14px]">{about || '—'}</div>
+        </div>
+      )}
+
+      {isDirectChat && (
+        <div className="border-b border-[var(--border-color)] px-5 py-4">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-[12px] text-[var(--text-secondary)]">自定义信息</span>
+            <div className="flex items-center gap-2">
+              {profileLoading && <Loader2 size={13} className="animate-spin text-[var(--text-muted)]" />}
+              <button
+                type="button"
+                onClick={() => {
+                  if (!uid || !contactId) {
+                    toast('缺少账号或联系人标识，请登录系统账号后重试', 'error')
+                    return
+                  }
+                  setProfileEditOpen(true)
+                }}
+                className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--accent-2)] hover:underline"
+              >
+                <Pencil size={12} /> {hasCustomInfo ? '编辑' : '添加'}
+              </button>
+            </div>
+          </div>
+          {hasCustomInfo && profile ? (
+            <div className="space-y-1.5">
+              {[
+                ['备注昵称', profile.Remark?.NickName],
+                ['年龄', typeof profile.Remark?.Age === 'number' ? String(profile.Remark.Age) : ''],
+                ['性别', profile.Remark?.Gender],
+                ['区域', profile.Remark?.Region],
+                ['分组', (profile.Groups || []).join('、')],
+              ]
+                .filter(([, v]) => String(v || '').trim())
+                .map(([label, value]) => (
+                  <div key={String(label)} className="flex gap-3 text-[13px]">
+                    <span className="w-[58px] shrink-0 text-[var(--text-secondary)]">{label}</span>
+                    <span className="min-w-0 break-words text-[var(--text-primary)]">{String(value)}</span>
+                  </div>
+                ))}
+              {profile.Remark?.Note && (
+                <div className="pt-1">
+                  <div className="mb-1 text-[12px] text-[var(--text-secondary)]">备注内容</div>
+                  <div className="whitespace-pre-wrap break-words rounded-lg bg-[var(--bg-header)] px-3 py-2 text-[13px] leading-relaxed text-[var(--text-primary)]">
+                    {profile.Remark.Note}
+                  </div>
+                </div>
+              )}
+              {Object.keys(profile.Remark?.Extra || {}).length > 0 && (
+                <div className="pt-1">
+                  <div className="mb-1 text-[12px] text-[var(--text-secondary)]">扩展信息</div>
+                  <div className="space-y-1 rounded-lg bg-[var(--bg-header)] px-3 py-2">
+                    {Object.entries(profile.Remark?.Extra || {}).map(([k, v]) => (
+                      <div key={k} className="flex gap-3 text-[13px]">
+                        <span className="w-[78px] shrink-0 truncate text-[var(--text-secondary)]">{k}</span>
+                        <span className="min-w-0 break-words text-[var(--text-primary)]">{v}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                if (!uid || !contactId) {
+                  toast('缺少账号或联系人标识，请登录系统账号后重试', 'error')
+                  return
+                }
+                setProfileEditOpen(true)
+              }}
+              className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-[var(--border-strong)] px-3 py-2.5 text-[12.5px] text-[var(--text-secondary)] transition hover:border-[var(--accent)]/50 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <Pencil size={13} />
+              {profileLoading ? '加载中…' : '添加备注、年龄、地区、标签等自定义信息'}
+            </button>
+          )}
         </div>
       )}
 
@@ -229,6 +370,18 @@ function ContactInfo({ chat }: { chat: ChatDTO }) {
         <ShieldCheck size={14} /> 消息和通话均经过端到端加密
       </div>
     </div>
+    {profileEditOpen && uid && contactId && (
+      <ContactProfileModal
+        uid={uid}
+        contactId={contactId}
+        initial={profile}
+        defaultNickName={contact?.notify || name}
+        defaultRemarkName={contact?.name || ''}
+        onClose={() => setProfileEditOpen(false)}
+        onSaved={(saved) => void saveLocalRemarkName(saved)}
+      />
+    )}
+    </>
   )
 }
 

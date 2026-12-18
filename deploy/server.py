@@ -21,6 +21,7 @@ HOST = os.environ.get("HOST", "0.0.0.0")
 PORT = int(os.environ.get("PORT", "80"))
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SITE_DIR = os.path.realpath(os.environ.get("WEBWS_SITE_DIR", os.path.join(BASE_DIR, "site")))
+BACKEND_BASE = os.environ.get("WEBWS_BACKEND", "http://127.0.0.1:49593").rstrip("/")
 
 GIPHY_ROUTES = {
     "/giphy/stickers/trending": ("/stickers/trending", "IcFGVIXMF58T3GwUillos3P7haFgbzTq"),
@@ -116,8 +117,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, Range")
+        self.send_header("Access-Control-Expose-Headers", "access-token, x-access-token")
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -127,11 +129,71 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.handle_request(head_only=False)
 
-    def handle_request(self, head_only: bool = False):
+    def do_POST(self):
+        self.handle_request(head_only=False, method="POST")
+
+    def do_PUT(self):
+        self.handle_request(head_only=False, method="PUT")
+
+    def do_PATCH(self):
+        self.handle_request(head_only=False, method="PATCH")
+
+    def do_DELETE(self):
+        self.handle_request(head_only=False, method="DELETE")
+
+    def _is_backend_path(self, path: str) -> bool:
+        return path == "/health" or path.startswith("/api/")
+
+    def _read_body(self) -> bytes:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            return b""
+        return self.rfile.read(length)
+
+    def handle_backend(self, path: str, query: str, method: str, head_only: bool = False):
+        body = b"" if method in ("GET", "HEAD") else self._read_body()
+        url = BACKEND_BASE + path + (("?" + query) if query else "")
+        headers = {"Accept": self.headers.get("Accept") or "application/json"}
+        for h in ("Authorization", "Content-Type"):
+            v = self.headers.get(h)
+            if v:
+                headers[h] = v
+        req = urllib.request.Request(url, data=body if method not in ("GET", "HEAD") else None, headers=headers, method=method)
+        try:
+            try:
+                resp = urllib.request.urlopen(req, timeout=30.0, context=ssl_ctx) if ssl_ctx is not None else urllib.request.urlopen(req, timeout=30.0)
+                status = resp.status
+            except urllib.error.HTTPError as e:
+                resp = e
+                status = e.code
+            try:
+                resp_body = resp.read(16 * 1024 * 1024)
+                resp_headers = resp.headers
+            finally:
+                try:
+                    resp.close()
+                except Exception:
+                    pass
+            ctype = resp_headers.get("Content-Type") or "application/json; charset=utf-8"
+            extra = {"Cache-Control": "no-store", "Access-Control-Allow-Origin": "*"}
+            for h in ("access-token", "x-access-token"):
+                v = resp_headers.get(h)
+                if v:
+                    extra[h] = v
+            self._send_bytes(status, resp_body, ctype, extra, head_only=head_only)
+        except Exception as exc:
+            self._send_json(502, {"code": 502, "message": "后端服务不可用：%s" % exc}, {"Access-Control-Allow-Origin": "*"}, head_only=head_only)
+
+    def handle_request(self, head_only: bool = False, method: str = "GET"):
         try:
             parsed = urllib.parse.urlsplit(self.path)
             path = urllib.parse.unquote(parsed.path or "/")
-            if path in GIPHY_ROUTES:
+            if self._is_backend_path(path):
+                self.handle_backend(path, parsed.query, method, head_only=head_only)
+            elif path in GIPHY_ROUTES:
                 self.handle_giphy(path, parsed.query, head_only)
             elif path == "/__webws_media_proxy":
                 self.handle_media_proxy(parsed.query, head_only)

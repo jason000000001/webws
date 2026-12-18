@@ -44,6 +44,7 @@ import { useUi } from '../state/store'
 import { db, contactDisplayName, chatDisplayName } from '../protocol/db'
 import { wa } from '../protocol/client'
 import { formatPhone, jidIsGroup, jidUser } from '../protocol/normalize'
+import { accountUidFromMe, contactIdFromJid, fetchContactProfile, saveContactProfile } from '../state/backend'
 import type { ChatDTO, ChatGroupDTO } from '../protocol/types'
 import { Avatar, IconBtn, Tooltip, cn, formatChatTime } from './common'
 import { ContextMenu, type MenuItem } from './ContextMenu'
@@ -235,6 +236,35 @@ export function ChatListColumn() {
         }
       }
       toast('备注已更新', 'success')
+      // Sync the remark to the backend contact profile without blocking the UI.
+      if (chat.type === 'dm' && !jidIsGroup(chat.jid)) {
+        void (async () => {
+          try {
+            const snap: any = wa.getSnapshot?.() || {}
+            const uid = accountUidFromMe(snap.me || useUi.getState().me)
+            const c = db.getContact(chat.jid)
+            const contactId = contactIdFromJid(chat.jid, c?.phone || chat.phone)
+            if (!uid || !contactId) return
+            const existing = await fetchContactProfile(uid, contactId)
+            await saveContactProfile(uid, contactId, {
+              Uid: uid,
+              ContactId: contactId,
+              NickName: existing?.NickName || c?.notify || '',
+              Remark: {
+                NickName: v,
+                Age: existing?.Remark?.Age ?? null,
+                Gender: existing?.Remark?.Gender || '',
+                Region: existing?.Remark?.Region || '',
+                Note: existing?.Remark?.Note || '',
+                Extra: existing?.Remark?.Extra || {},
+              },
+              Groups: existing?.Groups || [],
+            })
+          } catch (err) {
+            console.warn('[contact] sync remark to backend failed', err)
+          }
+        })()
+      }
     } catch (err: any) {
       toast(err?.message || '更新备注失败', 'error')
     }

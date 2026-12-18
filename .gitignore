@@ -18,3 +18,8 @@ dist/
 npm-debug.log*
 .DS_Store
 Thumbs.db
+
+# temp / python caches
+.tmp/
+__pycache__/
+*.pyc
