@@ -1670,11 +1670,27 @@ export class WaClient {
   }
 
   private async handleConversation(conv: any) {
+    let normalizedConv = conv
+    try {
+      const cid = conv?.id ? jidNormalize(conv.id) : ''
+      if (cid.endsWith('@lid')) {
+        const meJid = this.snapshot.me?.jid || jidNormalize(this.sock?.user?.id)
+        const lastKey = conv?.lastMessage?.key || {}
+        const keyHint = {
+          remoteJidAlt: lastKey.remoteJidAlt || conv?.remoteJidAlt || '',
+          participantAlt: lastKey.participantAlt || '',
+        }
+        const pn = await this.resolvePeerJid(cid, { key: keyHint }, meJid)
+        if (pn && pn !== cid) normalizedConv = { ...conv, id: pn }
+      }
+    } catch {
+      // keep original
+    }
     try {
       // Live chats.upsert/update events precede messages.upsert for the same
       // message. Applying their per-message unreadCount here and then incrementing
       // again in handleIncomingWA would double-count (one message showing unread=2).
-      await this.db.applyConversation(conv, { ignoreUnread: true })
+      await this.db.applyConversation(normalizedConv, { ignoreUnread: true })
     } catch (err) {
       console.warn('[client] applyConversation failed', err)
     }

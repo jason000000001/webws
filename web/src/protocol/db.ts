@@ -81,6 +81,7 @@ export class AppDatabase {
     for (const g of groups) this.groups.set(g.jid, g)
     if (Array.isArray(viewed)) this.statusViewed = new Set(viewed)
     this.loaded = true
+    await this.migrateLidContacts()
     await this.mergeAllLidChats()
     await this.migrateStubSystemTexts()
   }
@@ -176,6 +177,108 @@ export class AppDatabase {
 
   disposeCache() {
     this.msgCache.clear()
+  }
+
+  /**
+   * Merge duplicate contacts created when a LID-keyed record and a PN-keyed
+   * record for the same person coexisted, and re-key contacts that carry a
+   * phone number under their canonical `@s.whatsapp.net` JID. Runs on every
+   * init (idempotent) so existing local databases heal automatically.
+   */
+  private async migrateLidContacts() {
+    try {
+      const list = [...this.contacts.values()].map((c) => ({ ...c }))
+      if (!list.length) return
+      const n = list.length
+      const parent = Array.from({ length: n }, (_, i) => i)
+      const find = (i: number): number => {
+        while (parent[i] !== i) {
+          parent[i] = parent[parent[i]]
+          i = parent[i]
+        }
+        return i
+      }
+      const union = (a: number, b: number) => {
+        const ra = find(a)
+        const rb = find(b)
+        if (ra !== rb) parent[rb] = ra
+      }
+      const info = list.map((c) => {
+        const jid = jidNormalize(c.jid)
+        const phone = (c.phone ? String(c.phone).replace(/\D/g, '') : '') || (jid.endsWith('@s.whatsapp.net') ? jidUserOf(jid) : '')
+        let lid = c.lid ? jidNormalize(c.lid) : ''
+        if (!lid && jid.endsWith('@lid')) lid = jid
+        return { phone: phone || '', lid }
+      })
+      const byPhone = new Map<string, number>()
+      const byLid = new Map<string, number>()
+      for (let i = 0; i < n; i++) {
+        const { phone, lid } = info[i]
+        if (phone) {
+          const prev = byPhone.get(phone)
+          if (prev !== undefined) union(prev, i)
+          else byPhone.set(phone, i)
+        }
+        if (lid) {
+          const prev = byLid.get(lid)
+          if (prev !== undefined) union(prev, i)
+          else byLid.set(lid, i)
+        }
+      }
+      const groups = new Map<number, number[]>()
+      for (let i = 0; i < n; i++) {
+        const r = find(i)
+        const arr = groups.get(r)
+        if (arr) arr.push(i)
+        else groups.set(r, [i])
+      }
+      for (const idxs of groups.values()) {
+        const records = idxs.map((i) => list[i])
+        const phone = info[idxs[0]].phone || idxs.map((i) => info[i].phone).find(Boolean) || ''
+        const lid = idxs.map((i) => info[i].lid).find(Boolean) || ''
+        const pnJid =
+          (phone ? `${phone}@s.whatsapp.net` : '') ||
+          records.map((r) => jidNormalize(r.jid)).find((j) => j.endsWith('@s.whatsapp.net')) ||
+          ''
+        const canonicalJid = pnJid || lid || jidNormalize(records[0].jid)
+        const needsChange =
+          idxs.length > 1 ||
+          records[0].jid !== canonicalJid ||
+          (!!phone && records[0].phone !== phone) ||
+          (!!lid && records[0].lid !== lid)
+        if (!needsChange) continue
+        // Prefer the PN record as the merge base when present.
+        const ordered = records.slice().sort((a, b) => {
+          const ap = jidNormalize(a.jid).endsWith('@s.whatsapp.net') ? 0 : 1
+          const bp = jidNormalize(b.jid).endsWith('@s.whatsapp.net') ? 0 : 1
+          return ap - bp
+        })
+        const merged: ContactDTO = { ...ordered[0], jid: canonicalJid }
+        for (const r of ordered.slice(1)) {
+          for (const key of ['name', 'notify', 'username', 'verifiedName', 'status', 'avatar', 'avatarFetchedAt'] as const) {
+            const cur = (merged as any)[key]
+            const val = (r as any)[key]
+            if ((cur === undefined || cur === '' || cur === null) && val !== undefined && val !== '' && val !== null) {
+              ;(merged as any)[key] = val
+            }
+          }
+          if (!merged.phone && r.phone) merged.phone = r.phone
+          if (!merged.lid && r.lid) merged.lid = r.lid
+        }
+        if (phone) merged.phone = phone
+        if (lid) merged.lid = lid
+        if (!merged.lid && canonicalJid.endsWith('@lid')) merged.lid = canonicalJid
+        const staleJids = new Set(records.map((r) => r.jid).filter((j) => j && j !== canonicalJid))
+        for (const stale of staleJids) {
+          if (this.contacts.delete(stale)) await this.idb.delete(STORES.contacts, stale)
+        }
+        this.contacts.set(canonicalJid, merged)
+        await this.idb.put(STORES.contacts, merged)
+        await this.syncChatFromContact(merged)
+      }
+    } catch (err) {
+      console.warn('[db] LID contact migration failed', err)
+    }
   }
 
   /** Heal chats left under `@lid` keys by earlier builds by folding them into known PN chats. */
@@ -279,40 +382,101 @@ export class AppDatabase {
 
   async upsertContact(patch: Partial<ContactDTO> & { jid?: string; phone?: string; lid?: string }): Promise<ContactDTO | null> {
     let jid = patch.jid ? jidNormalize(patch.jid) : ''
-    let phone = patch.phone?.replace(/\D/g, '') || undefined
+    let phone = patch.phone ? String(patch.phone).replace(/\D/g, '') || undefined : undefined
     let lid = patch.lid ? jidNormalize(patch.lid) : undefined
+    if (lid && lid.endsWith('@s.whatsapp.net')) lid = undefined
 
+    if (!phone && jid.endsWith('@s.whatsapp.net')) phone = jidUserOf(jid)
     if (!jid && phone) jid = `${phone}@s.whatsapp.net`
     if (!jid && lid) jid = lid
     if (!jid) return null
+    if (!lid && jid.endsWith('@lid')) lid = jid
 
-    let existing = this.contacts.get(jid) || this.findContactByLidOrPhone(jid)
-    if (existing && existing.jid !== jid) {
-      this.contacts.delete(existing.jid)
-      existing = { ...existing, jid }
+    // Collect every existing record that refers to the same peer. A contact
+    // may have been stored under its LID before the phone number was learned,
+    // or under a PN while a stale LID-keyed copy still exists.
+    const matches: ContactDTO[] = []
+    const push = (c?: ContactDTO) => {
+      if (c && !matches.includes(c)) matches.push(c)
     }
-    if (!existing) existing = { jid }
-    if (jid.endsWith('@s.whatsapp.net') && !phone) phone = jidUserOf(jid)
-    if (patch.name !== undefined) existing.name = patch.name || undefined
-    if (patch.notify !== undefined) existing.notify = patch.notify || undefined
-    if (patch.username !== undefined) existing.username = patch.username || undefined
-    if (patch.verifiedName !== undefined) existing.verifiedName = patch.verifiedName || undefined
-    if (patch.status !== undefined) existing.status = patch.status || undefined
-    if (patch.avatar !== undefined) existing.avatar = patch.avatar
-    if (patch.avatarFetchedAt !== undefined) existing.avatarFetchedAt = patch.avatarFetchedAt
-    if (phone) existing.phone = phone
-    if (lid) existing.lid = lid
-    if (!existing.lid && existing.jid.endsWith('@lid')) existing.lid = existing.jid
-    if (existing.phone && !existing.jid.endsWith('@s.whatsapp.net')) {
-      existing.jid = `${existing.phone}@s.whatsapp.net`
+    push(this.contacts.get(jid))
+    if (lid) push(this.contacts.get(lid))
+    if (phone) push(this.contacts.get(`${phone}@s.whatsapp.net`))
+    for (const c of this.contacts.values()) {
+      if (matches.includes(c)) continue
+      if (c.jid === jid) {
+        push(c)
+        continue
+      }
+      if (lid && (c.lid === lid || c.jid === lid)) {
+        push(c)
+        continue
+      }
+      if (phone && (c.phone === phone || (c.jid.endsWith('@s.whatsapp.net') && jidUserOf(c.jid) === phone))) {
+        push(c)
+      }
     }
 
-    this.contacts.set(existing.jid, existing)
-    await this.idb.put(STORES.contacts, existing)
-    this.emit({ type: 'contact', contact: existing })
+    const pnFromExisting = matches.find((c) => c.jid.endsWith('@s.whatsapp.net'))?.jid
+    const knownPhone =
+      phone ||
+      matches.find((c) => c.phone)?.phone ||
+      (pnFromExisting ? jidUserOf(pnFromExisting) : undefined)
+    if (knownPhone) phone = knownPhone
+    if (!lid) {
+      const existingLid = matches.find((c) => c.lid)
+      if (existingLid?.lid) lid = existingLid.lid
+      else if (jid.endsWith('@lid')) lid = jid
+    }
+    // Canonical key: always prefer the PN jid once a phone number is known.
+    const canonicalJid = phone
+      ? `${phone}@s.whatsapp.net`
+      : pnFromExisting || (jid.endsWith('@s.whatsapp.net') ? jid : lid || jid)
 
-    await this.syncChatFromContact(existing)
-    return existing
+    let base: ContactDTO | undefined
+    for (const c of matches) {
+      if (!base) {
+        base = { ...c, jid: canonicalJid }
+        continue
+      }
+      for (const key of ['name', 'notify', 'username', 'verifiedName', 'status', 'avatar', 'avatarFetchedAt'] as const) {
+        const cur = (base as any)[key]
+        const val = (c as any)[key]
+        if ((cur === undefined || cur === '' || cur === null) && val !== undefined && val !== '' && val !== null) {
+          ;(base as any)[key] = val
+        }
+      }
+      if (!base.phone && c.phone) base.phone = c.phone
+      if (!base.lid && c.lid) base.lid = c.lid
+    }
+    if (!base) base = { jid: canonicalJid }
+
+    base.jid = canonicalJid
+    if (patch.name !== undefined) base.name = patch.name || undefined
+    if (patch.notify !== undefined) base.notify = patch.notify || undefined
+    if (patch.username !== undefined) base.username = patch.username || undefined
+    if (patch.verifiedName !== undefined) base.verifiedName = patch.verifiedName || undefined
+    if (patch.status !== undefined) base.status = patch.status || undefined
+    if (patch.avatar !== undefined) base.avatar = patch.avatar
+    if (patch.avatarFetchedAt !== undefined) base.avatarFetchedAt = patch.avatarFetchedAt
+    if (phone) base.phone = phone
+    if (lid) base.lid = lid
+    if (base.jid.endsWith('@s.whatsapp.net') && !base.phone) base.phone = jidUserOf(base.jid)
+    if (!base.lid && base.jid.endsWith('@lid')) base.lid = base.jid
+    if (base.phone && !base.jid.endsWith('@s.whatsapp.net')) base.jid = `${base.phone}@s.whatsapp.net`
+
+    for (const c of matches) {
+      if (c.jid !== base.jid && this.contacts.get(c.jid) === c) {
+        this.contacts.delete(c.jid)
+        await this.idb.delete(STORES.contacts, c.jid)
+      }
+    }
+    this.contacts.set(base.jid, base)
+    await this.idb.put(STORES.contacts, base)
+    this.emit({ type: 'contact', contact: base })
+
+    await this.syncChatFromContact(base)
+    return base
   }
 
   private async syncChatFromContact(c: ContactDTO) {
@@ -621,8 +785,26 @@ export class AppDatabase {
     const type = chatTypeOf(jid)
     if (type === 'status') return null
     if (type === 'dm' && jid.endsWith('@lid')) {
-      const c = this.getContact(jid)
-      if (c?.jid && c.jid.endsWith('@s.whatsapp.net')) jid = c.jid
+      const c = this.getContact(jid) || this.findContactByLidOrPhone(jid)
+      let pn = ''
+      if (c?.jid && c.jid.endsWith('@s.whatsapp.net')) pn = c.jid
+      else if (c?.phone) pn = `${c.phone}@s.whatsapp.net`
+      if (!pn) {
+        const altRaw =
+          conv?.lastMessage?.key?.remoteJidAlt ||
+          conv?.lastMessage?.key?.participantAlt ||
+          conv?.remoteJidAlt ||
+          ''
+        const alt = jidNormalize(altRaw)
+        if (alt.endsWith('@s.whatsapp.net')) pn = alt
+      }
+      if (pn) {
+        // Fold any existing LID chat row into the canonical PN chat before applying.
+        if (this.chats.has(jid)) {
+          await this.mergeLidChatIntoPn(jid, pn, jidUserOf(pn))
+        }
+        jid = pn
+      }
     }
     const existing = this.chats.get(jid)
     const patch: Partial<ChatDTO> = {}
@@ -631,7 +813,10 @@ export class AppDatabase {
     // Live chats.update carries a per-message unreadCount (always 1–2), not the
     // cumulative local unread badge, so callers handling live events ignore it.
     if (!opts.ignoreUnread && conv.unreadCount !== undefined && conv.unreadCount !== null) {
-      patch.unread = Number(conv.unreadCount) || 0
+      const serverUnread = Number(conv.unreadCount) || 0
+      // Never let a late history-sync snapshot wipe an unread badge that was
+      // already incremented by a live message arriving after the sync started.
+      patch.unread = Math.max(existing?.unread || 0, serverUnread)
     }
     if (conv.pinned !== undefined) patch.pinned = !!conv.pinned
     if (conv.mutedUntil !== undefined && conv.mutedUntil !== null) {

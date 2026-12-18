@@ -273,6 +273,17 @@ export const useUi = create<UiState>((set, get) => ({
       get().toast('账号尚未连接，请先扫码或正在连接', 'info')
       return
     }
+    // Switching accounts directly (e.g. via the rail) must clear the previous
+    // account's active-chat marker; otherwise incoming messages for that chat
+    // would be auto-marked read even though the user is viewing another account.
+    const prevId = get().activeAccountId
+    if (prevId && prevId !== id) {
+      try {
+        accounts.getClient(prevId)?.setActiveChat(null)
+      } catch {
+        // ignore
+      }
+    }
     accounts.activate(id)
     resetIncomingTranslationQueue()
     try {
