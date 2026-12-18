@@ -401,6 +401,17 @@ function VideoView({ msg, onOpen }: { msg: MessageDTO; onOpen: () => void }) {
   const [ref, inView] = useInView<HTMLDivElement>('300px')
   const url = msg.mediaUrl
   const isGif = !!media.isGif
+  const [dims, setDims] = useState<{ w: number; h: number } | null>(
+    media.width && media.height && media.width > 0 && media.height > 0 ? { w: media.width, h: media.height } : null,
+  )
+  const [duration, setDuration] = useState<number | undefined>(media.seconds)
+
+  useEffect(() => {
+    if (media.width && media.height && media.width > 0 && media.height > 0) {
+      setDims({ w: media.width, h: media.height })
+    }
+    if (media.seconds) setDuration(media.seconds)
+  }, [media.width, media.height, media.seconds])
 
   useEffect(() => {
     if (!inView || url || msg.mediaLoading || msg.mediaError) return
@@ -408,41 +419,124 @@ function VideoView({ msg, onOpen }: { msg: MessageDTO; onOpen: () => void }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inView, url, msg.mediaLoading, msg.mediaError])
 
+  const captureVideoMeta = (el: HTMLVideoElement) => {
+    if (el.videoWidth > 0 && el.videoHeight > 0 && !(media.width && media.height)) {
+      setDims((prev) => prev || { w: el.videoWidth, h: el.videoHeight })
+    }
+    if (Number.isFinite(el.duration) && el.duration > 0 && !media.seconds) {
+      setDuration(Math.round(el.duration))
+    }
+  }
+
+  // Keep the same proportions as a WhatsApp video message: a poster with a
+  // centered play control for videos, or inline autoplay for GIFs. A concrete
+  // width + aspect-ratio avoids the collapsed tiny native-player box.
+  const rawRatio = dims && dims.w > 0 && dims.h > 0 ? dims.w / dims.h : 16 / 9
+  const ratio = Math.min(2.4, Math.max(0.6, rawRatio))
+  const boxWidth = ratio >= 320 / 380 ? 320 : Math.round(380 * ratio)
+  const seconds = duration || media.seconds || 0
+  const clickable = () => {
+    if (msg.mediaError) void loadMedia(msg)
+    else onOpen()
+  }
+
   return (
-    <div ref={ref} className="relative overflow-hidden rounded-lg bg-black/30">
-      {url ? (
-        isGif ? (
-          <video src={url} autoPlay loop muted playsInline className="max-h-[360px] max-w-full cursor-pointer object-contain" onClick={onOpen} />
-        ) : (
-          <video src={url} controls playsInline preload="metadata" poster={media.thumb} className="max-h-[380px] max-w-full" onClick={(e) => e.stopPropagation()} />
-        )
-      ) : (
-        <button
-          type="button"
-          className="relative block"
-          title={msg.mediaError || undefined}
-          onClick={() => (msg.mediaError ? void loadMedia(msg) : undefined)}
-        >
-          {media.thumb ? (
-            <img src={media.thumb} alt="" className="max-h-[340px] max-w-full object-cover opacity-90 blur-[1px]" style={{ minWidth: 200 }} />
-          ) : (
-            <div className="flex h-[200px] w-[260px] items-center justify-center bg-black/30 text-4xl opacity-60">🎬</div>
-          )}
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/25 text-white">
+    <div
+      ref={ref}
+      role="button"
+      tabIndex={0}
+      title={msg.mediaError || (isGif ? '点击查看 GIF' : '点击播放视频')}
+      onClick={clickable}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault()
+          clickable()
+        }
+      }}
+      className="relative block max-w-full cursor-pointer select-none overflow-hidden rounded-[10px] bg-black outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-2)]"
+      style={{ width: boxWidth, maxWidth: '100%', aspectRatio: `${boxWidth} / ${Math.max(1, Math.round(boxWidth / ratio))}` }}
+    >
+      {media.thumb ? (
+        <img
+          src={media.thumb}
+          alt=""
+          draggable={false}
+          className="absolute inset-0 h-full w-full object-cover"
+          onLoad={(e) => {
+            const el = e.currentTarget
+            if (!dims && el.naturalWidth > 0 && el.naturalHeight > 0) setDims({ w: el.naturalWidth, h: el.naturalHeight })
+          }}
+        />
+      ) : null}
+      {isGif && url ? (
+        <video
+          src={url}
+          poster={media.thumb}
+          autoPlay
+          loop
+          muted
+          playsInline
+          className="absolute inset-0 h-full w-full object-cover"
+          onLoadedMetadata={(e) => captureVideoMeta(e.currentTarget)}
+        />
+      ) : !media.thumb && url ? (
+        <video
+          src={url}
+          poster={media.thumb}
+          muted
+          playsInline
+          preload="auto"
+          className="absolute inset-0 h-full w-full object-cover"
+          onLoadedMetadata={(e) => captureVideoMeta(e.currentTarget)}
+        />
+      ) : !media.thumb && !url ? (
+        <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-[#2a3942] to-[#111b21] text-white/45">
+          <Video size={38} />
+        </div>
+      ) : null}
+
+      {/* GIF: inline autoplay; show a small badge. */}
+      {isGif && url && (
+        <span className="pointer-events-none absolute left-2 top-2 rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-white">
+          GIF
+        </span>
+      )}
+
+      {/* Normal video: centered play button + duration chip. */}
+      {!isGif && (
+        <>
+          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/45 via-transparent to-black/10" />
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
             {msg.mediaError ? (
-              <span className="rounded-lg bg-black/60 px-3 py-1.5 text-xs" title={msg.mediaError || undefined}>
-                下载失败，点击重试
+              <span className="flex items-center gap-1.5 rounded-lg bg-black/65 px-3 py-1.5 text-[12px] text-white">
+                <AlertCircle size={13} /> 下载失败，点击重试
               </span>
-            ) : msg.mediaLoading ? (
-              <Loader2 size={28} className="animate-spin" />
+            ) : !url && msg.mediaLoading ? (
+              <Loader2 size={28} className="animate-spin text-white/90" />
             ) : (
-              <span className="flex h-12 w-12 items-center justify-center rounded-full bg-black/45">
-                <Play size={22} className="ml-0.5" />
+              <span className="flex h-14 w-14 items-center justify-center rounded-full bg-black/45 text-white shadow-lg backdrop-blur-[2px] transition group-hover:scale-105">
+                <Play size={26} fill="currentColor" className="ml-0.5" />
               </span>
             )}
-            {media.seconds ? <span className="rounded bg-black/50 px-1.5 py-0.5 text-[11px]">{formatClock(media.seconds)}</span> : null}
           </div>
-        </button>
+          {seconds > 0 && (
+            <span className="pointer-events-none absolute bottom-2 left-2 rounded-md bg-black/65 px-1.5 py-0.5 text-[11px] font-medium tabular-nums leading-tight text-white">
+              {formatClock(seconds)}
+            </span>
+          )}
+        </>
+      )}
+      {isGif && !url && !msg.mediaError && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/15">
+          {msg.mediaLoading ? <Loader2 size={26} className="animate-spin text-white/90" /> : null}
+        </div>
+      )}
+      {isGif && msg.mediaError && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/35">
+          <span className="flex items-center gap-1.5 rounded-lg bg-black/65 px-3 py-1.5 text-[12px] text-white">
+            <AlertCircle size={13} /> 下载失败，点击重试
+          </span>
+        </div>
       )}
     </div>
   )
