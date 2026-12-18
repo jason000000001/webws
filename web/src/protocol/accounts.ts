@@ -60,6 +60,7 @@ class AccountManager {
   private snapshots = new Map<string, ConnectionSnapshot>()
   private changeListeners = new Set<() => void>()
   private notifyListeners = new Set<(ev: { accountId: string; message: MessageDTO }) => void>()
+  private callListeners = new Set<(ev: { accountId: string; call: any }) => void>()
   private emitTimer: any = null
   private initialized = false
 
@@ -104,6 +105,12 @@ class AccountManager {
   onNotify(fn: (ev: { accountId: string; message: MessageDTO }) => void): () => void {
     this.notifyListeners.add(fn)
     return () => this.notifyListeners.delete(fn)
+  }
+
+  /** Subscribe to call events from ALL accounts */
+  onCall(fn: (ev: { accountId: string; call: any }) => void): () => void {
+    this.callListeners.add(fn)
+    return () => this.callListeners.delete(fn)
   }
 
   private scheduleEmit() {
@@ -215,6 +222,15 @@ class AccountManager {
       for (const h of this.notifyListeners) {
         try {
           h({ accountId, message })
+        } catch {
+          // ignore
+        }
+      }
+    })
+    client.on('call', (call) => {
+      for (const h of this.callListeners) {
+        try {
+          h({ accountId, call })
         } catch {
           // ignore
         }

@@ -59,6 +59,17 @@ export interface ToastItem {
   kind: 'info' | 'error' | 'success'
 }
 
+export interface IncomingCallState {
+  accountId: string
+  id: string
+  from: string
+  callerPn?: string
+  chatJid?: string
+  isVideo?: boolean
+  isGroup?: boolean
+  startedAt: number
+}
+
 interface UiState {
   booted: boolean
   tabRole: TabRole
@@ -92,6 +103,7 @@ interface UiState {
   statusViewer: { groups: StatusGroup[]; gi: number; ii: number } | null
   presence: Record<string, PresenceInfo>
   typing: Record<string, boolean>
+  incomingCall: IncomingCallState | null
   toasts: ToastItem[]
   theme: 'dark' | 'light'
   soundEnabled: boolean
@@ -144,6 +156,8 @@ interface UiState {
   toggleChatGroupCollapsed: (id: string) => Promise<void>
   setShowArchived: (b: boolean) => void
   setInfoPanel: (b: boolean) => void
+  dismissIncomingCall: (id?: string) => void
+  rejectIncomingCall: (id?: string) => Promise<void>
   openChatByJid: (jid: string) => Promise<void>
   clearMediaCache: () => Promise<void>
 }
@@ -242,6 +256,7 @@ export const useUi = create<UiState>((set, get) => ({
   statusViewer: null,
   presence: {},
   typing: {},
+  incomingCall: null,
   toasts: [],
   theme: initialTheme,
   soundEnabled: loadSetting('sound', true),
@@ -794,6 +809,28 @@ export const useUi = create<UiState>((set, get) => ({
   setShowArchived: (b) => set({ showArchived: b }),
   setInfoPanel: (b) => set({ infoPanel: b }),
 
+  dismissIncomingCall: (id) => {
+    const cur = get().incomingCall
+    if (!cur) return
+    if (id && cur.id !== id) return
+    set({ incomingCall: null })
+  },
+
+  rejectIncomingCall: async (id) => {
+    const cur = get().incomingCall
+    if (!cur) return
+    if (id && cur.id !== id) return
+    set({ incomingCall: null })
+    try {
+      const client = accounts.getClient(cur.accountId)
+      if (!client) throw new Error('账号未连接')
+      await client.rejectCall(cur.id, cur.from || cur.chatJid || '')
+      get().toast(cur.isVideo ? '已挂断视频来电' : '已挂断语音来电', 'info')
+    } catch (err: any) {
+      get().toast(`挂断失败：${err?.message || err}`, 'error')
+    }
+  },
+
   openChatByJid: async (jid) => {
     const norm = jidNormalizeSafe(jid)
     if (!db.getChat(norm)) {
@@ -862,6 +899,7 @@ export const useUi = create<UiState>((set, get) => ({
     })
     accounts.onNotify(({ accountId, message }) => {
       const s = get()
+      // (incoming calls are handled independently below)
       const client = accounts.getClient(accountId)
       const chat = client?.db.getChat(message.chatJid)
       // Muted chats stay silent (unread badge still counts normally).
@@ -902,6 +940,34 @@ export const useUi = create<UiState>((set, get) => ({
           })()
         },
       })
+    })
+    accounts.onCall(({ accountId, call }) => {
+      const id = String(call?.id || '')
+      if (!id) return
+      const status = String(call?.status || '')
+      if (status === 'offer') {
+        // Old offline offers are missed-call replays, not live ringing calls.
+        if (call?.offline) return
+        const cur = get().incomingCall
+        if (cur && cur.id === id) return
+        set({
+          incomingCall: {
+            accountId,
+            id,
+            from: String(call.from || ''),
+            callerPn: call.callerPn ? String(call.callerPn) : undefined,
+            chatJid: call.chatJid ? String(call.chatJid) : undefined,
+            isVideo: !!call.isVideo,
+            isGroup: !!call.isGroup,
+            startedAt: Date.now(),
+          },
+        })
+        return
+      }
+      if (status === 'reject' || status === 'terminate' || status === 'timeout' || status === 'accept') {
+        const cur = get().incomingCall
+        if (cur && cur.id === id) set({ incomingCall: null })
+      }
     })
     // periodic refresh of account list (unread counters etc.)
     setInterval(() => {

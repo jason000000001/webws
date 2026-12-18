@@ -22,6 +22,7 @@ import { BatchContactsModal } from './ui/modals/BatchContactsModal'
 import { BroadcastModal } from './ui/modals/BroadcastModal'
 import { StatsModal } from './ui/modals/StatsModal'
 import { GuidedTour } from './ui/GuidedTour'
+import { IncomingCallBanner } from './ui/IncomingCallBanner'
 import { Spinner, Toasts, cn } from './ui/common'
 
 export function App() {
@@ -164,6 +165,7 @@ export function App() {
       {modal?.type === 'stats' && <StatsModal />}
 
       <GuidedTour />
+      <IncomingCallBanner />
 
       <ForwardModal />
       <MediaViewer />

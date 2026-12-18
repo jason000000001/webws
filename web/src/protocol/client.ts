@@ -1727,8 +1727,41 @@ export class WaClient {
         raw: existing?.raw,
       }
       await this.db.putMessage(dto)
-      this.events.emit('call', call)
+      this.events.emit('call', { ...call, chatJid })
     }
+  }
+
+  /**
+   * Actively reject/hang up an incoming call. Sends WhatsApp's call reject
+   * stanza to the caller and updates the local call log to a missed call.
+   */
+  async rejectCall(callId: string, callFrom: string) {
+    if (!callId) return
+    const sock = this.sock
+    if (!sock) throw new Error('账号尚未连接')
+    try {
+      await sock.rejectCall(callId, callFrom)
+      this.diag(`call-reject id=${callId} from=${callFrom}`)
+    } catch (err: any) {
+      this.diag(`call-reject-fail id=${callId} err=${String(err?.message || err)}`)
+      throw err
+    }
+    try {
+      const existing = await this.db.findMessageByMsgId(callId)
+      if (existing && existing.content.type === 'call') {
+        const isVideo = !!existing.content.call?.isVideo
+        const text = isVideo ? 'Missed video call' : 'Missed voice call'
+        const content: MessageContent = {
+          ...existing.content,
+          call: { ...existing.content.call, missed: true },
+          text,
+        }
+        await this.db.updateMessage(existing.chatJid, existing.msgId, { content, text })
+      }
+    } catch {
+      // ignore local log update failure
+    }
+    this.events.emit('call', { id: callId, from: callFrom, status: 'reject' })
   }
 
   private async handleConversation(conv: any) {
