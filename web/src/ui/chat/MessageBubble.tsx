@@ -1146,13 +1146,17 @@ export function MessageBubble({ msg, chat, isGroup, flash, selectionMode, select
         ]
       : []),
     ...(content.type === 'sticker' ? [{ label: '保存到贴纸', icon: <Sticker size={16} />, onClick: () => void saveSticker() }] : []),
-    { divider: true },
-    {
-      label: fromMe ? '删除消息' : canDeleteOthers ? '删除消息（所有人）' : '删除（仅为我）',
-      icon: <Trash2 size={16} />,
-      danger: true,
-      onClick: () => void doDelete(),
-    },
+    ...(!msg.revoked && !msg.deleted
+      ? [
+          { divider: true } as MenuItem,
+          {
+            label: fromMe ? '删除消息' : canDeleteOthers ? '删除消息（所有人）' : '删除（仅为我）',
+            icon: <Trash2 size={16} />,
+            danger: true,
+            onClick: () => void doDelete(),
+          } as MenuItem,
+        ]
+      : []),
   ]
 
   const openMenuAt = (e: React.MouseEvent) => {
