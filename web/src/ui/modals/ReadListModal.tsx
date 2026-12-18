@@ -37,7 +37,7 @@ export function ReadListModal({ chatJid, msgId }: { chatJid: string; msgId: stri
   const [fallbackMsg, setFallbackMsg] = useState<any>(null)
   const [liveGroup, setLiveGroup] = useState<any>(null)
   const [loadingGroup, setLoadingGroup] = useState(false)
-  const [sectionTab, setSectionTab] = useState<'read' | 'unread'>('read')
+  const [sectionTab, setSectionTab] = useState<'read' | 'delivered' | 'unread'>('read')
 
   useEffect(() => {
     if (storeMsg) return
@@ -220,8 +220,6 @@ export function ReadListModal({ chatJid, msgId }: { chatJid: string; msgId: stri
         .sort((a, b) => a.name.localeCompare(b.name)),
     [rows],
   )
-  const unreadAll = useMemo(() => [...deliveredOnly, ...unreadRest], [deliveredOnly, unreadRest])
-
   const preview = msg ? previewText(msg.content) || msg.text || '[消息]' : ''
 
   const renderRow = (r: ReadRow, kind: 'read' | 'delivered' | 'unread') => (
@@ -276,7 +274,7 @@ export function ReadListModal({ chatJid, msgId }: { chatJid: string; msgId: stri
   )
 
   return (
-    <Modal title="已读列表" onClose={() => setModal(null)} width="max-w-[480px]">
+    <Modal title="消息已读与送达" onClose={() => setModal(null)} width="max-w-[500px]">
       <div className="space-y-4 p-4">
         <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-input)]/45 px-3.5 py-2.5">
           <div className="text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">消息内容</div>
@@ -290,28 +288,33 @@ export function ReadListModal({ chatJid, msgId }: { chatJid: string; msgId: stri
           )}
         </div>
 
-        <div className="grid grid-cols-3 gap-2">
-          <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-input)]/35 px-2 py-2.5 text-center">
+        <div className="grid grid-cols-4 gap-2">
+          <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-input)]/35 px-1.5 py-2.5 text-center">
             <div className="text-[19px] font-semibold leading-none text-[#10b981]">{readers.length}</div>
-            <div className="mt-1 text-[11.5px] text-[var(--text-secondary)]">已读</div>
+            <div className="mt-1 text-[11px] text-[var(--text-secondary)]">已读</div>
           </div>
-          <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-input)]/35 px-2 py-2.5 text-center">
-            <div className="text-[19px] font-semibold leading-none text-[var(--text-primary)]">{unreadAll.length}</div>
-            <div className="mt-1 text-[11.5px] text-[var(--text-secondary)]">未读</div>
+          <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-input)]/35 px-1.5 py-2.5 text-center">
+            <div className="text-[19px] font-semibold leading-none text-[#8696a0]">{deliveredOnly.length}</div>
+            <div className="mt-1 text-[11px] text-[var(--text-secondary)]">已送达</div>
           </div>
-          <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-input)]/35 px-2 py-2.5 text-center">
+          <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-input)]/35 px-1.5 py-2.5 text-center">
+            <div className="text-[19px] font-semibold leading-none text-[var(--text-primary)]">{unreadRest.length}</div>
+            <div className="mt-1 text-[11px] text-[var(--text-secondary)]">未读</div>
+          </div>
+          <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-input)]/35 px-1.5 py-2.5 text-center">
             <div className="flex items-center justify-center gap-1 text-[19px] font-semibold leading-none text-[var(--text-primary)]">
               {loadingGroup && !group?.participants?.length ? <Loader2 size={16} className="animate-spin" /> : rows.length}
             </div>
-            <div className="mt-1 text-[11.5px] text-[var(--text-secondary)]">群成员</div>
+            <div className="mt-1 text-[11px] text-[var(--text-secondary)]">群成员</div>
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 rounded-xl bg-[var(--bg-input)]/45 p-1">
+        <div className="flex items-center gap-1 rounded-xl bg-[var(--bg-input)]/45 p-1">
           {(
             [
               { key: 'read', label: `已读 (${readers.length})` },
-              { key: 'unread', label: `未读 (${unreadAll.length})` },
+              { key: 'delivered', label: `已送达 (${deliveredOnly.length})` },
+              { key: 'unread', label: `未读 (${unreadRest.length})` },
             ] as const
           ).map((t) => (
             <button
@@ -319,7 +322,7 @@ export function ReadListModal({ chatJid, msgId }: { chatJid: string; msgId: stri
               type="button"
               onClick={() => setSectionTab(t.key)}
               className={cn(
-                'flex-1 rounded-lg px-3 py-1.5 text-[12.5px] font-medium transition',
+                'flex-1 rounded-lg px-2 py-1.5 text-[12.5px] font-medium transition',
                 sectionTab === t.key
                   ? 'bg-[var(--bg-panel)] text-[var(--accent-2)] shadow-sm'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
@@ -337,13 +340,18 @@ export function ReadListModal({ chatJid, msgId }: { chatJid: string; msgId: stri
             </div>
           ) : sectionTab === 'read' ? (
             renderSection('已读成员', readers, 'read', '还没有人已读这条消息')
+          ) : sectionTab === 'delivered' ? (
+            renderSection('已送达未读成员', deliveredOnly, 'delivered', '暂无人已送达（或已送达的成员均已读）')
           ) : (
-            <div className="space-y-3">
-              {renderSection('已送达未读', deliveredOnly, 'delivered')}
-              {renderSection('未读成员', unreadRest, 'unread', deliveredOnly.length === 0 && unreadRest.length === 0 ? '所有群成员都已读' : undefined)}
-            </div>
+            renderSection('未读且未送达成员', unreadRest, 'unread', '没有未读成员')
           )}
         </div>
+
+        {msg && (
+          <div className="text-center text-[11px] text-[var(--text-muted)]">
+            共 {rows.length} 位群成员可见此消息 · 已读 {readers.length} · 已送达未读 {deliveredOnly.length} · 未读 {unreadRest.length}
+          </div>
+        )}
 
         {!group && !loadingGroup && (
           <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--text-muted)]">
