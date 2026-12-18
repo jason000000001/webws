@@ -116,6 +116,7 @@ export class WaClient {
   private presences = new Map<string, PresenceInfo>()
   private privacyCache: Record<string, string> | null = null
   private linkPreviewsDisabled = false
+  private avatarInflight = new Map<string, Promise<string | null | undefined>>()
   private blocked = new Set<string>()
   private avatarJobRunning = false
   private syncProgress: { active: boolean; progress?: number | null; phase?: string | null; done?: boolean } = { active: false }
@@ -1187,6 +1188,60 @@ export class WaClient {
       if (chat && !chat.avatarFetchedAt) await this.db.updateChat(jid, { avatarFetchedAt: now })
       return chat?.avatar
     }
+  }
+
+  /**
+   * Lazy avatar loader for group message senders (participants generally have
+   * no chat row, so refreshAvatars would never fetch theirs). Caches in the
+   * contact record and de-duplicates concurrent requests.
+   */
+  async ensureAvatar(jid: string): Promise<string | null | undefined> {
+    const sock = this.sock
+    if (!sock || !jid) return undefined
+    const norm = jidNormalize(jid)
+    if (!norm) return undefined
+    const c = this.db.getContact(norm) || this.db.findContactByLidOrPhone(norm)
+    if (c?.avatar) return c.avatar
+    const now = Date.now()
+    if (c?.avatarFetchedAt && now - c.avatarFetchedAt < 12 * 3600 * 1000) return c.avatar ?? null
+    const targetJid =
+      c?.jid && c.jid.endsWith('@s.whatsapp.net')
+        ? c.jid
+        : c?.phone
+          ? `${String(c.phone).replace(/\D/g, '')}@s.whatsapp.net`
+          : norm
+    const inflightKey = jidNormalize(targetJid)
+    const existing = this.avatarInflight.get(inflightKey)
+    if (existing) return existing
+    const p = (async () => {
+      try {
+        const url = (await sock.profilePictureUrl(targetJid, 'preview', 10000)) || null
+        await this.db.upsertContact({
+          jid: c?.jid || norm,
+          lid: c?.lid || (norm.endsWith('@lid') ? norm : undefined),
+          phone: c?.phone,
+          avatar: url,
+          avatarFetchedAt: Date.now(),
+        })
+        return url
+      } catch {
+        try {
+          await this.db.upsertContact({
+            jid: c?.jid || norm,
+            lid: c?.lid || (norm.endsWith('@lid') ? norm : undefined),
+            phone: c?.phone,
+            avatarFetchedAt: Date.now(),
+          })
+        } catch {
+          // ignore
+        }
+        return null
+      } finally {
+        this.avatarInflight.delete(inflightKey)
+      }
+    })()
+    this.avatarInflight.set(inflightKey, p)
+    return p
   }
 
   private async refreshAvatars() {

@@ -968,6 +968,32 @@ export function MessageBubble({ msg, chat, isGroup, flash, selectionMode, select
   const fromMe = msg.fromMe
   const sender = senderLabel(msg, isGroup)
   const senderColor = nameColor(msg.participant || msg.fromJid || sender)
+  const senderJid = jidNormalize(msg.participant || (isGroup && !fromMe ? msg.fromJid : '') || '')
+  const showSenderAvatar = isGroup && !fromMe && !!senderJid
+  const senderContact = showSenderAvatar ? db.getContact(senderJid) : undefined
+  const [senderAvatarUrl, setSenderAvatarUrl] = useState<string | null | undefined>(senderContact?.avatar)
+
+  useEffect(() => {
+    if (!showSenderAvatar || !senderJid) {
+      setSenderAvatarUrl(undefined)
+      return
+    }
+    const known = db.getContact(senderJid)?.avatar
+    if (known) {
+      setSenderAvatarUrl(known)
+      return
+    }
+    let cancelled = false
+    void wa
+      .ensureAvatar(senderJid)
+      .then((url) => {
+        if (!cancelled) setSenderAvatarUrl(url ?? null)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [senderJid, showSenderAvatar])
 
   const myReaction = (msg.reactions || []).find((r) => jidNormalize(r.sender) === jidNormalize(me?.jid || '') || jidNormalize(r.sender) === jidNormalize(me?.lid || ''))
 
@@ -1182,6 +1208,16 @@ export function MessageBubble({ msg, chat, isGroup, flash, selectionMode, select
           : undefined
       }
     >
+      {showSenderAvatar && (
+        <div className="mr-1.5 flex shrink-0 items-end self-end pb-1">
+          <Avatar
+            jid={senderContact?.jid || senderJid}
+            name={sender || formatPhone(jidUser(senderJid))}
+            url={senderAvatarUrl ?? senderContact?.avatar ?? undefined}
+            size={28}
+          />
+        </div>
+      )}
       <div className={cn('relative max-w-[78%] md:max-w-[65%]', isSticker ? '' : 'min-w-[80px]')}>
         {selectionMode && (
           <span
