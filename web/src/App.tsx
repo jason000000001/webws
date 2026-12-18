@@ -189,8 +189,9 @@ function EmptyChatPlaceholder() {
         <p className="mt-2 max-w-sm text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
           从左侧「最近消息」中选择一个会话，或点击右上角「+」发起新聊天。切换账号可使用最左侧的「账号」入口。
         </p>
-        <div className="mt-6 flex items-center gap-2 text-[12px] text-[var(--text-muted)]">
-          <Lock size={13} /> 消息经过端到端加密，数据仅保存在本机浏览器
+        <div className="mt-6 flex max-w-md items-start gap-2 text-[12px] leading-relaxed text-[var(--text-muted)]">
+          <Lock size={13} className="mt-0.5 shrink-0" />
+          <span>消息经过端到端加密，数据仅保存在本机浏览器；请勿清理浏览器缓存，否则账号数据会丢失</span>
         </div>
       </div>
     </div>
