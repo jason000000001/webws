@@ -950,7 +950,10 @@ function ChatListItem({
   }
 
   let preview = chat.lastMsgText || ''
-  if (isTyping) preview = '正在输入…'
+  if (isTyping) {
+    preview = '正在输入…'
+    senderPrefix = ''
+  }
   if (preview.length > 80) preview = preview.slice(0, 80) + '…'
 
   return (

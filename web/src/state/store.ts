@@ -436,6 +436,8 @@ export const useUi = create<UiState>((set, get) => ({
           void get().refreshChats()
           void get().refreshStatuses()
           void client.sendPresence('available').catch(() => {})
+          const openJid = get().activeChatJid
+          if (openJid) void client.subscribePresence(openJid)
         }
       }),
     )

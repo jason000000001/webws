@@ -587,6 +587,30 @@ export class WaClient {
     } catch {
       // ignore
     }
+    try {
+      sock.ws?.on?.('CB:presence', (node: any) => {
+        if (!isCurrent()) return
+        const a = node?.attrs || {}
+        const kids = Array.isArray(node?.content)
+          ? node.content.map((c: any) => c?.tag + (c?.attrs?.media ? `:${c.attrs.media}` : '')).join(',')
+          : ''
+        this.diag(
+          `raw-presence from=${a.from || ''} participant=${a.participant || ''} type=${a.type || ''} last=${a.last ?? ''} count=${a.count ?? ''} kids=${kids}`,
+        )
+      })
+      sock.ws?.on?.('CB:chatstate', (node: any) => {
+        if (!isCurrent()) return
+        const a = node?.attrs || {}
+        const kids = Array.isArray(node?.content)
+          ? node.content.map((c: any) => c?.tag + (c?.attrs?.media ? `:${c.attrs.media}` : '')).join(',')
+          : ''
+        this.diag(
+          `raw-chatstate from=${a.from || ''} to=${a.to || ''} participant=${a.participant || ''} kids=${kids}`,
+        )
+      })
+    } catch {
+      // ignore
+    }
 
     sock.ev.on('messages.upsert', async (data: any) => {
       if (!isCurrent()) return
@@ -1627,14 +1651,33 @@ export class WaClient {
 
   private async onPresence(data: any) {
     if (!data?.id) return
-    const chatJid = await this.db.canonicalJid(jidNormalize(data.id))
+    const outerJid = jidNormalize(data.id)
+    const chatJid = await this.db.canonicalJid(outerJid)
+    const isGroupPresence = jidIsGroup(outerJid)
     const presences = data.presences || {}
+    let groupTyping = false
     for (const pjid of Object.keys(presences)) {
       const info = presences[pjid] || {}
       const jid = jidNormalize(pjid)
-      const mapped = jid === jidNormalize(data.id) ? chatJid : jid
-      this.presences.set(mapped, { presence: info.lastKnownPresence || 'unavailable', lastSeen: toNumber(info.lastSeen) || undefined })
-      this.events.emit('presence', { jid: mapped, presence: info.lastKnownPresence || 'unavailable', lastSeen: toNumber(info.lastSeen) || undefined })
+      let mapped = jid === outerJid ? chatJid : jid
+      // Presence/chatstate stanzas may carry the peer's LID while the chat is
+      // stored under its PN (or vice versa) — always map to the canonical chat.
+      if (mapped.endsWith('@lid')) {
+        const canon = await this.db.canonicalJid(mapped)
+        if (canon && canon !== mapped) mapped = canon
+      }
+      const lastKnownPresence = info.lastKnownPresence || 'unavailable'
+      const lastSeen = toNumber(info.lastSeen) || undefined
+      this.presences.set(mapped, { presence: lastKnownPresence, lastSeen })
+      if (lastKnownPresence === 'composing' || lastKnownPresence === 'recording') groupTyping = true
+      this.diag(`presence-in id=${data.id} pjid=${pjid} mapped=${mapped} state=${lastKnownPresence}`)
+      this.events.emit('presence', { jid: mapped, presence: lastKnownPresence, lastSeen })
+    }
+    if (isGroupPresence) {
+      // Group chatstate updates are keyed by participant; mirror the latest
+      // typing state onto the group JID so the chat header/list can show it.
+      const state = groupTyping ? 'composing' : 'available'
+      this.events.emit('presence', { jid: chatJid, presence: state })
     }
   }
 
@@ -1910,27 +1953,107 @@ export class WaClient {
     return key
   }
 
+  private async resolveLidForPn(pnJid: string): Promise<string> {
+    try {
+      const norm = jidNormalize(pnJid)
+      if (!norm.endsWith('@s.whatsapp.net')) return ''
+      const lm = this.sock?.signalRepository?.lidMapping
+      if (!lm?.getLIDForPN) return ''
+      const lid = await lm.getLIDForPN(norm)
+      const n = jidNormalize(lid || '')
+      return n.endsWith('@lid') ? n : ''
+    } catch {
+      return ''
+    }
+  }
+
   async subscribePresence(jid: string) {
     try {
-      await this.sock?.presenceSubscribe(jid)
-    } catch {
-      // ignore
+      if (!this.sock) return
+      // Subscribe under the canonical JID plus the peer's LID when known:
+      // WhatsApp routes some presence updates by LID only.
+      const targets = new Set<string>()
+      const norm = jidNormalize(jid)
+      if (norm) targets.add(norm)
+      const contact = this.db.getContact(norm) || this.db.findContactByLidOrPhone(norm)
+      let lid = contact?.lid ? jidNormalize(contact.lid) : ''
+      if (!lid && (norm.endsWith('@s.whatsapp.net') || contact?.phone)) {
+        lid =
+          (await this.resolveLidForPn(norm.endsWith('@s.whatsapp.net') ? norm : `${contact?.phone}@s.whatsapp.net`)) || ''
+        if (lid) {
+          try {
+            await this.db.upsertContact({
+              jid: norm.endsWith('@s.whatsapp.net') ? norm : `${contact?.phone}@s.whatsapp.net`,
+              lid,
+              phone: contact?.phone || jidUser(norm),
+            })
+          } catch {
+            // ignore
+          }
+        }
+      }
+      if (lid) targets.add(lid)
+      if (norm.endsWith('@lid')) {
+        if (contact?.jid?.endsWith('@s.whatsapp.net')) targets.add(jidNormalize(contact.jid))
+        else if (contact?.phone) targets.add(`${contact.phone}@s.whatsapp.net`)
+      }
+      for (const t of targets) {
+        if (!t || t === 'status@broadcast' || t.endsWith('@newsletter')) continue
+        try {
+          await this.sock.presenceSubscribe(t)
+          this.diag(`presence-subscribe to=${t} ok`)
+        } catch (err: any) {
+          this.diag(`presence-subscribe to=${t} err=${String(err?.message || err)}`)
+        }
+      }
+    } catch (err: any) {
+      this.diag(`presence-subscribe err=${String(err?.message || err)}`)
     }
   }
 
   async sendPresence(state: 'available' | 'unavailable') {
     try {
-      await this.sock?.sendPresenceUpdate(state)
-    } catch {
-      // ignore
+      if (!this.sock) return
+      const me = this.auth?.state.creds?.me
+      if ((state === 'available' || state === 'unavailable') && !me?.name) {
+        // Baileys silently drops presence updates when push name is missing;
+        // fall back to a placeholder so we still appear online.
+        me.name = this.snapshot.me?.name || '~'
+      }
+      await this.sock.sendPresenceUpdate(state)
+      this.diag(`presence-send state=${state} name=${me?.name || ''}`)
+    } catch (err: any) {
+      this.diag(`presence-send state=${state} err=${String(err?.message || err)}`)
     }
   }
 
   async sendTyping(chatJid: string, state: 'composing' | 'paused' | 'recording') {
     try {
-      await this.sock?.sendPresenceUpdate(state, chatJid)
-    } catch {
-      // ignore
+      if (!this.sock) return
+      // Chatstate must use the same addressing mode as the chat (LID when the
+      // conversation is LID-addressed); sending from the wrong namespace is
+      // silently ignored by WhatsApp.
+      const norm = jidNormalize(chatJid)
+      let target = norm
+      const contact = this.db.getContact(norm) || this.db.findContactByLidOrPhone(norm)
+      const me = this.auth?.state.creds?.me
+      let lid = contact?.lid ? jidNormalize(contact.lid) : ''
+      if (!lid && norm.endsWith('@s.whatsapp.net')) {
+        lid = await this.resolveLidForPn(norm)
+      }
+      if (lid && norm.endsWith('@s.whatsapp.net')) {
+        // Prefer the peer's LID for presence/chatstate, matching the LID
+        // addressing the server uses for this conversation.
+        target = lid
+      }
+      if (target.endsWith('@lid') && !me?.lid) {
+        // Baileys sends from me.lid for LID targets; fall back to PN if unknown.
+        target = norm
+      }
+      await this.sock.sendPresenceUpdate(state, target)
+      this.diag(`typing-send jid=${chatJid} target=${target} state=${state} from=${target.endsWith('@lid') ? me?.lid || '' : me?.id || ''}`)
+    } catch (err: any) {
+      this.diag(`typing-send jid=${chatJid} state=${state} err=${String(err?.message || err)}`)
     }
   }
 
