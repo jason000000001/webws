@@ -3151,6 +3151,72 @@ export class WaClient {
   }
 
   // ------------------------------------------------------------------ contacts: batch add
+  /**
+   * Save a single direct-chat peer (e.g. a stranger from an incoming message)
+   * as a contact. Updates the local address book and chat list immediately;
+   * when app-state sync is available it also writes the contact to WhatsApp.
+   */
+  async addContact(jid: string, preferredName?: string): Promise<{ jid: string; name: string; added: boolean; existed: boolean; synced: boolean }> {
+    const norm = jidNormalize(jid)
+    if (!norm) throw new Error('无效的联系人号码')
+    const existing = this.db.getContact(norm) || this.db.findContactByLidOrPhone(norm)
+    const digits = String(
+      existing?.phone || (norm.endsWith('@s.whatsapp.net') ? jidUser(norm) : ''),
+    ).replace(/\D/g, '')
+    const pnJid = digits ? `${digits}@s.whatsapp.net` : norm.endsWith('@s.whatsapp.net') ? norm : ''
+    if (!pnJid) throw new Error('无法识别该联系人的手机号')
+    const lid = existing?.lid || (norm.endsWith('@lid') ? norm : undefined)
+    if (existing?.name && String(existing.name).trim()) {
+      await this.ensureContactInChatList(pnJid, digits, String(existing.name).trim())
+      return { jid: pnJid, name: String(existing.name).trim(), added: false, existed: true, synced: false }
+    }
+    const rawPreferred = String(preferredName || '').trim()
+    const notify = existing?.notify && existing.notify !== '~' ? String(existing.notify).trim() : ''
+    const savedName =
+      (rawPreferred && rawPreferred !== '~' && rawPreferred !== formatPhone(digits) ? rawPreferred : '') ||
+      notify ||
+      formatPhone(digits)
+
+    // Save locally first so the UI updates immediately; app-state sync is a
+    // best-effort server write and can take a while when no sync key is cached.
+    await this.db.upsertContact({
+      jid: pnJid,
+      phone: digits || undefined,
+      ...(lid ? { lid } : existing?.lid ? { lid: existing.lid } : {}),
+      name: savedName,
+      ...(existing?.notify ? { notify: existing.notify } : {}),
+    })
+    await this.ensureContactInChatList(pnJid, digits, savedName)
+
+    let synced = false
+    const sock = this.sock
+    if (sock) {
+      const payload: any = {
+        fullName: savedName,
+        firstName: savedName,
+        saveOnPrimaryAddressbook: true,
+        ...(lid ? { lidJid: lid } : {}),
+      }
+      try {
+        if (await this.appStateKeyReady()) {
+          await sock.addOrEditContact(pnJid, payload)
+          synced = true
+          this.diag(`contact-add-sync jid=${pnJid}`)
+        } else {
+          // Request/sync app state in the background without blocking the click.
+          void this.ensureAppStateKey(sock, ['critical_unblock_low'])
+            .then((ready) => (ready ? sock.addOrEditContact(pnJid, payload) : undefined))
+            .catch((err) => console.warn('[client] addOrEditContact background sync failed', err))
+        }
+      } catch (err) {
+        // Local address book still works when app-state sync isn't available.
+        console.warn('[client] addOrEditContact failed, saved locally', err)
+      }
+    }
+    this.diag(`contact-add jid=${pnJid} name=${savedName} synced=${synced}`)
+    return { jid: pnJid, name: savedName, added: true, existed: false, synced }
+  }
+
   private async appStateKeyReady(): Promise<boolean> {
     const creds = this.auth?.state.creds
     const keyId = creds?.myAppStateKeyId

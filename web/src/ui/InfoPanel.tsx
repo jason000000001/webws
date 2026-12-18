@@ -69,14 +69,31 @@ function ContactInfo({ chat }: { chat: ChatDTO }) {
   const selectChat = useUi((s) => s.selectChat)
   const toast = useUi((s) => s.toast)
   const [loading, setLoading] = useState(false)
+  const [adding, setAdding] = useState(false)
   const [localAbout, setLocalAbout] = useState<string | undefined>(chat.about)
 
   const contact = useMemo(() => contacts.find((c) => c.jid === chat.jid) || db.getContact(chat.jid), [contacts, chat.jid])
+  const savedContact = db.getContact(chat.jid)
+  const isStranger = chat.type === 'dm' && !String(savedContact?.name || '').trim()
   const isBlocked = blocked.includes(chat.jid) || !!chat.blocked
   const muted = !!chat.mutedUntil && chat.mutedUntil > Date.now()
   const name = chatDisplayName(chat)
   const phone = contact?.phone || chat.phone || (chat.jid.endsWith('@s.whatsapp.net') ? jidUser(chat.jid) : '')
   const about = localAbout ?? contact?.status ?? chat.about ?? ''
+
+  const addAsContact = async () => {
+    if (adding) return
+    setAdding(true)
+    try {
+      const res = await wa.addContact(chat.jid, name)
+      await useUi.getState().refreshChats()
+      toast(res.existed ? '该联系人已存在' : `已添加联系人：${res.name}`, 'success')
+    } catch (err: any) {
+      toast(err?.message || '添加联系人失败', 'error')
+    } finally {
+      setAdding(false)
+    }
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -125,7 +142,25 @@ function ContactInfo({ chat }: { chat: ChatDTO }) {
         </div>
       )}
 
-      <div className="grid grid-cols-3 gap-2 border-b border-[var(--border-color)] px-4 py-4">
+      <div className={cn('grid gap-2 border-b border-[var(--border-color)] px-4 py-4', isStranger ? 'grid-cols-4' : 'grid-cols-3')}>
+        {isStranger && (
+          <button
+            type="button"
+            onClick={() => void addAsContact()}
+            disabled={adding}
+            title="添加为联系人"
+            className="flex flex-col items-center gap-1.5 rounded-lg py-2.5 text-[12px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-60"
+          >
+            {adding ? (
+              <Loader2 size={20} className="animate-spin" />
+            ) : (
+              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--bg-header)] text-[var(--text-primary)]">
+                <UserPlus size={18} />
+              </span>
+            )}
+            <span>{adding ? '添加中…' : '添加'}</span>
+          </button>
+        )}
         <button
           type="button"
           onClick={() => void run(() => (muted ? wa.chatModify(chat.jid, 'unmute') : wa.muteChat(chat.jid, 8 * 3600 * 1000)))}
