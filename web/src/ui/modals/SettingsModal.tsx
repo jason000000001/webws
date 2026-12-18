@@ -11,6 +11,7 @@ import { wa } from '../../protocol/client'
 import { formatPhone } from '../../protocol/normalize'
 import { Avatar, Modal, Toggle, cn } from '../common'
 import { resetTourDone, startTour } from '../../state/tour'
+import { AvatarEditorModal } from './AvatarEditorModal'
 
 export function SettingsModal() {
   const me = useUi((s) => s.me)
@@ -32,6 +33,7 @@ export function SettingsModal() {
   const [savingName, setSavingName] = useState(false)
   const [savingStatus, setSavingStatus] = useState(false)
   const [avatarBusy, setAvatarBusy] = useState(false)
+  const [avatarFile, setAvatarFile] = useState<File | null>(null)
   const [notifyInfo, setNotifyInfo] = useState(() => getNotificationSupport())
   const fileRef = useRef<HTMLInputElement>(null)
 
@@ -80,19 +82,12 @@ export function SettingsModal() {
     }
   }
 
-  const onPickAvatar = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const onPickAvatar = (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0]
     e.target.value = ''
     if (!f) return
-    setAvatarBusy(true)
-    try {
-      await wa.updateMyAvatar(f)
-      toast('头像已更新', 'success')
-    } catch (err: any) {
-      toast(err?.message || '更新头像失败', 'error')
-    } finally {
-      setAvatarBusy(false)
-    }
+    // Open the avatar editor first; upload only after the user confirms.
+    setAvatarFile(f)
   }
 
   const removeAvatar = async () => {
@@ -163,6 +158,7 @@ export function SettingsModal() {
   })()
 
   return (
+    <>
     <Modal title="设置" onClose={() => setModal(null)} width="max-w-xl">
       <div className="space-y-6 p-5">
         {/* Profile */}
@@ -370,5 +366,22 @@ export function SettingsModal() {
         </section>
       </div>
     </Modal>
+    {avatarFile && (
+      <AvatarEditorModal
+        file={avatarFile}
+        title="编辑账号头像"
+        onCancel={() => setAvatarFile(null)}
+        onApply={async (blob) => {
+          try {
+            await wa.updateMyAvatar(blob)
+            toast('头像已更新', 'success')
+            setAvatarFile(null)
+          } catch (err: any) {
+            toast(err?.message || '更新头像失败', 'error')
+          }
+        }}
+      />
+    )}
+    </>
   )
 }

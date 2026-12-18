@@ -5,6 +5,7 @@ import { accounts } from '../../protocol/accounts'
 import { formatPhone } from '../../protocol/normalize'
 import { Avatar, Modal, cn } from '../common'
 import { accountNickname, accountTitle } from '../AccountManager'
+import { AvatarEditorModal } from './AvatarEditorModal'
 
 /** Edit profile (nickname / avatar / about) of a specific account, opened from the rail profile card. */
 export function ProfileEditModal({ accountId }: { accountId: string }) {
@@ -27,6 +28,7 @@ export function ProfileEditModal({ accountId }: { accountId: string }) {
   const [savingAbout, setSavingAbout] = useState(false)
   const [savingRemark, setSavingRemark] = useState(false)
   const [avatarBusy, setAvatarBusy] = useState(false)
+  const [avatarFile, setAvatarFile] = useState<File | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
 
   const connected = account?.status === 'connected' && !!client
@@ -96,19 +98,12 @@ export function ProfileEditModal({ accountId }: { accountId: string }) {
     }
   }
 
-  const onPickAvatar = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const onPickAvatar = (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0]
     e.target.value = ''
     if (!f || !client) return
-    setAvatarBusy(true)
-    try {
-      await client.updateMyAvatar(f)
-      toast('头像已更新', 'success')
-    } catch (err: any) {
-      toast(err?.message || '更新头像失败', 'error')
-    } finally {
-      setAvatarBusy(false)
-    }
+    // Open the avatar editor first; upload only after the user confirms.
+    setAvatarFile(f)
   }
 
   const removeAvatar = async () => {
@@ -126,6 +121,7 @@ export function ProfileEditModal({ accountId }: { accountId: string }) {
   }
 
   return (
+    <>
     <Modal title="修改资料" onClose={() => setModal(null)} width="max-w-[440px]">
       <div className="space-y-5 p-5">
         {!connected && (
@@ -242,5 +238,22 @@ export function ProfileEditModal({ accountId }: { accountId: string }) {
         </div>
       </div>
     </Modal>
+    {avatarFile && client && (
+      <AvatarEditorModal
+        file={avatarFile}
+        title="编辑账号头像"
+        onCancel={() => setAvatarFile(null)}
+        onApply={async (blob) => {
+          try {
+            await client.updateMyAvatar(blob)
+            toast('头像已更新', 'success')
+            setAvatarFile(null)
+          } catch (err: any) {
+            toast(err?.message || '更新头像失败', 'error')
+          }
+        }}
+      />
+    )}
+    </>
   )
 }

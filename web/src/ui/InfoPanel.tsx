@@ -31,6 +31,7 @@ import { formatBytes } from '../protocol/media'
 import type { ChatDTO, ContactDTO, GroupDTO, GroupParticipantDTO, MessageDTO } from '../protocol/types'
 import { Avatar, IconBtn, Modal, Spinner, Toggle, cn, formatFullTime } from './common'
 import { ContextMenu, type MenuItem } from './ContextMenu'
+import { AvatarEditorModal } from './modals/AvatarEditorModal'
 
 export function InfoPanel() {
   const chat = useActiveChat()
@@ -216,6 +217,7 @@ function GroupInfo({ chat }: { chat: ChatDTO }) {
   const [memberMenu, setMemberMenu] = useState<{ x: number; y: number; p: GroupParticipantDTO } | null>(null)
   const [busy, setBusy] = useState(false)
   const [avatarBusy, setAvatarBusy] = useState(false)
+  const [groupAvatarFile, setGroupAvatarFile] = useState<File | null>(null)
   const avatarInputRef = useRef<HTMLInputElement>(null)
   const [metaError, setMetaError] = useState<string | null>(null)
 
@@ -272,19 +274,12 @@ function GroupInfo({ chat }: { chat: ChatDTO }) {
   // Only group owner/admins may modify group title, announcement/description and avatar.
   const canEditInfo = !!group && amAdmin
 
-  const onPickGroupAvatar = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const onPickGroupAvatar = (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0]
     e.target.value = ''
     if (!f) return
-    setAvatarBusy(true)
-    try {
-      await wa.updateGroupAvatar(chat.jid, f)
-      toast('群头像已更新', 'success')
-    } catch (err: any) {
-      toast(friendlyErr(err), 'error')
-    } finally {
-      setAvatarBusy(false)
-    }
+    // Open the avatar editor first; upload only after the user confirms.
+    setGroupAvatarFile(f)
   }
 
   const sortedParticipants = useMemo(() => {
@@ -385,6 +380,7 @@ function GroupInfo({ chat }: { chat: ChatDTO }) {
   }
 
   return (
+    <>
     <div className="pb-8">
       {(metaError || (group.sendForbidden && !group.announce)) && (
         <div className="mx-4 mt-4 flex items-start gap-2 rounded-xl bg-amber-500/10 px-3 py-2.5 text-[12.5px] leading-relaxed text-amber-500">
@@ -819,6 +815,23 @@ function GroupInfo({ chat }: { chat: ChatDTO }) {
         />
       )}
     </div>
+    {groupAvatarFile && (
+      <AvatarEditorModal
+        file={groupAvatarFile}
+        title="编辑群头像"
+        onCancel={() => setGroupAvatarFile(null)}
+        onApply={async (blob) => {
+          try {
+            await wa.updateGroupAvatar(chat.jid, blob)
+            toast('群头像已更新', 'success')
+            setGroupAvatarFile(null)
+          } catch (err: any) {
+            toast(friendlyErr(err), 'error')
+          }
+        }}
+      />
+    )}
+    </>
   )
 }
 
