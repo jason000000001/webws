@@ -435,6 +435,9 @@ export class WaClient {
     const raw = String(err?.message || '').trim()
     let text: string
     switch (code) {
+      case 402:
+        text = '账号受到风控限制'
+        break
       case 440:
         text = '连接被其他客户端替换'
         break
@@ -442,13 +445,22 @@ export class WaClient {
         text = '登录已失效'
         break
       case 403:
-        text = '账号被禁止访问'
+        text = '账号已封禁'
+        break
+      case 404:
+        text = '登录环境失效'
         break
       case 405:
         text = '客户端版本过低'
         break
       case 408:
         text = '网络超时或连接中断'
+        break
+      case 429:
+        text = '请求过于频繁（风控限流）'
+        break
+      case 463:
+        text = '账号受到风控限制'
         break
       case 411:
         text = '多设备协议不匹配'

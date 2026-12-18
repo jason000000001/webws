@@ -3,6 +3,7 @@ import { RefreshCw } from 'lucide-react'
 import { useUi } from '../state/store'
 import { fetchVersionInfo, formatBuildTime, type VersionInfo } from '../state/version'
 import { cn } from './common'
+import { accountStatusInfo } from './accountStatus'
 
 function SignalBars({ level, tone }: { level: number; tone: 'ok' | 'warn' | 'bad' }) {
   const active = tone === 'ok' ? 'bg-[#10b981]' : tone === 'warn' ? 'bg-amber-400' : 'bg-red-500'
@@ -87,11 +88,19 @@ export function AppStatusBar() {
         ? `网络正常 · ${onlineCount} 在线`
         : '网络正常'
       : connecting
-        ? '连接中…'
+        ? !inChats && connectingAccount
+          ? accountStatusInfo(connectingAccount).label
+          : effectiveCloseInfo
+            ? (effectiveCloseInfo as any).code === 440
+              ? '被顶号 · 重连中…'
+              : '已掉线 · 重连中…'
+            : '连接中…'
         : status === 'logged_out'
           ? '未登录'
           : status === 'error'
-            ? '连接异常'
+            ? erroredAccount
+              ? accountStatusInfo(erroredAccount).label
+              : '已掉线'
             : '未连接'
   const detail = !online
     ? '浏览器当前处于离线状态'

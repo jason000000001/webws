@@ -29,6 +29,9 @@ import { formatPhone } from '../protocol/normalize'
 import { Avatar, IconBtn, cn, formatFullTime } from './common'
 import { ContextMenu, type MenuItem } from './ContextMenu'
 import { AppStatusBar } from './StatusBar'
+import { accountStatusInfo, toneText } from './accountStatus'
+
+export { accountStatusInfo, toneText }
 
 function downloadTextFile(filename: string, text: string) {
   const blob = new Blob([text], { type: 'text/plain;charset=utf-8' })
@@ -40,34 +43,6 @@ function downloadTextFile(filename: string, text: string) {
   a.click()
   a.remove()
   setTimeout(() => URL.revokeObjectURL(url), 5000)
-}
-
-export function accountStatusInfo(a: AccountView): { label: string; tone: 'ok' | 'warn' | 'info' | 'muted' | 'error'; dot: string } {
-  if (a.loggedOut || a.status === 'logged_out') return { label: '已退出登录', tone: 'muted', dot: 'bg-[var(--text-muted)]' }
-  switch (a.status) {
-    case 'connected':
-      return { label: a.syncing ? '已连接 · 同步中' : '已连接', tone: 'ok', dot: 'bg-[#10b981]' }
-    case 'connecting':
-      return { label: a.closeInfo ? '正在重新连接…' : '正在连接…', tone: 'warn', dot: 'bg-amber-400 animate-pulse' }
-    case 'qr':
-      return { label: '等待扫码', tone: 'info', dot: 'bg-sky-400 animate-pulse' }
-    case 'pairing':
-      return { label: '等待输入配对码', tone: 'info', dot: 'bg-sky-400 animate-pulse' }
-    case 'loading':
-      return { label: '正在启动…', tone: 'warn', dot: 'bg-amber-400 animate-pulse' }
-    case 'error':
-      return { label: a.error ? '连接异常' : '连接失败', tone: 'error', dot: 'bg-red-500' }
-    default:
-      return { label: '未连接', tone: 'muted', dot: 'bg-[var(--text-muted)]' }
-  }
-}
-
-export const toneText: Record<string, string> = {
-  ok: 'text-[#10b981]',
-  warn: 'text-amber-500',
-  info: 'text-sky-500',
-  muted: 'text-[var(--text-secondary)]',
-  error: 'text-[var(--danger)]',
 }
 
 /** Display title for an account/device: "昵称（备注）" when a remark is set. */
