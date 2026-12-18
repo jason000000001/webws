@@ -1502,7 +1502,7 @@ export class WaClient {
 
     const recent = Math.abs(Math.floor(Date.now() / 1000) - ts) < 90
     if (!fromMe && !isStatus && (type === 'notify' || (type === 'append' && recent))) {
-      if (this.db.isActiveChat(chatJid)) {
+      if (this.isActivelyViewingChat(chatJid)) {
         void this.markRead(chatJid, [dto])
       } else {
         await this.db.incrementUnread(chatJid)
@@ -1511,6 +1511,25 @@ export class WaClient {
       // whether a desktop notification is needed (hidden/other chat/muted).
       this.events.emit('notify', dto)
     }
+  }
+
+  /**
+   * Official WhatsApp only sends read receipts for a chat when that chat is
+   * open AND the page is actually visible and focused. If the window is hidden
+   * or another app/tab has focus, incoming messages must stay unread until the
+   * user returns. The store calls markRead on focus/visibility change then.
+   */
+  private isActivelyViewingChat(chatJid: string): boolean {
+    if (!this.db.isActiveChat(chatJid)) return false
+    try {
+      if (typeof document !== 'undefined') {
+        if (document.visibilityState && document.visibilityState !== 'visible') return false
+        if (typeof document.hasFocus === 'function' && !document.hasFocus()) return false
+      }
+    } catch {
+      // ignore
+    }
+    return true
   }
 
   private senderFromReaction(reaction: any, fallbackKey: any): string {

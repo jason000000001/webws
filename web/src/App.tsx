@@ -47,23 +47,43 @@ export function App() {
     document.title = unread > 0 ? `(${unread > 99 ? '99+' : unread}) WhatsApp 多账号管理` : 'WhatsApp 多账号管理 · WebWS'
   }, [unread])
 
-  // mark active chat as read when window regains focus
+  // Official WhatsApp behavior: only mark the open chat read while the page is
+  // visible & focused; hidden/background windows keep incoming messages unread
+  // until the user returns to the chat.
   useEffect(() => {
-    const onFocus = () => {
+    const markOpenChatRead = () => {
       const s = useUi.getState()
       if (s.view === 'chats' && s.activeChatJid && s.conn.status === 'connected') {
         void wa.markRead(s.activeChatJid)
       }
+    }
+    const onFocus = () => {
+      const s = useUi.getState()
+      if (document.visibilityState === 'visible') markOpenChatRead()
       if (s.view === 'chats') void wa.sendPresence('available')
     }
     const onBlur = () => {
       if (useUi.getState().view === 'chats') void wa.sendPresence('unavailable')
     }
+    const onVisibility = () => {
+      const s = useUi.getState()
+      if (document.visibilityState === 'hidden') {
+        if (s.view === 'chats') void wa.sendPresence('unavailable')
+        return
+      }
+      markOpenChatRead()
+      if (s.view === 'chats') {
+        void wa.sendPresence('available')
+        void useUi.getState().refreshChats()
+      }
+    }
     window.addEventListener('focus', onFocus)
     window.addEventListener('blur', onBlur)
+    document.addEventListener('visibilitychange', onVisibility)
     return () => {
       window.removeEventListener('focus', onFocus)
       window.removeEventListener('blur', onBlur)
+      document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [])
 
