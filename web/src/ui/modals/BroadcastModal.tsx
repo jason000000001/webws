@@ -16,6 +16,9 @@ import {
   Search,
   Square,
   Upload,
+  ChevronDown,
+  ChevronRight,
+  Minus,
 } from 'lucide-react'
 import { useUi } from '../../state/store'
 import { accounts } from '../../protocol/accounts'
@@ -43,6 +46,8 @@ interface RecipientOption {
   phone?: string
   remark?: string
   avatar?: string | null
+  /** Custom chat group id from the sidebar grouping; undefined = ungrouped. */
+  groupId?: string
 }
 
 type PreparedBroadcast =
@@ -93,6 +98,7 @@ export function BroadcastModal() {
   const storeContacts = useUi((s) => s.contacts)
   const storeChats = useUi((s) => s.chats)
   const storeGroups = useUi((s) => s.groups)
+  const storeChatGroups = useUi((s) => s.chatGroups)
   const storeMe = useUi((s) => s.me)
   const toast = useUi((s) => s.toast)
   const close = () => useUi.getState().setModal(null)
@@ -109,6 +115,7 @@ export function BroadcastModal() {
   const [fallbackContacts, setFallbackContacts] = useState<any[]>([])
   const [fallbackChats, setFallbackChats] = useState<any[]>([])
   const [fallbackGroups, setFallbackGroups] = useState<Record<string, any>>({})
+  const [fallbackChatGroups, setFallbackChatGroups] = useState<any[]>([])
   const fallbackSeatId = useMemo(() => {
     for (const id of selectedSeats) {
       if (accountsList.some((a) => a.id === id && a.status === 'connected')) return id
@@ -133,6 +140,11 @@ export function BroadcastModal() {
       const gm: Record<string, any> = {}
       for (const g of client.db.allGroups()) gm[g.jid] = g
       setFallbackGroups(gm)
+      try {
+        setFallbackChatGroups(await client.db.getChatGroups())
+      } catch {
+        setFallbackChatGroups([])
+      }
     })()
     return () => {
       cancelled = true
@@ -143,8 +155,16 @@ export function BroadcastModal() {
     const contacts = activeAccountId ? storeContacts : fallbackContacts
     const chats = activeAccountId ? storeChats : fallbackChats
     const groups = activeAccountId ? storeGroups : fallbackGroups
+    const customGroups = activeAccountId ? storeChatGroups : fallbackChatGroups
     const selfJid = activeAccountId ? storeMe?.jid : undefined
     const selfLid = activeAccountId ? storeMe?.lid : undefined
+    // Map each conversation to the custom sidebar group it was placed in.
+    const validGroupIds = new Set((customGroups || []).map((g: any) => g?.id).filter(Boolean))
+    const chatGroupOf = new Map<string, string>()
+    for (const chat of chats || []) {
+      const gid = chat?.customGroupId
+      if (chat?.jid && gid && validGroupIds.has(gid)) chatGroupOf.set(chat.jid, gid)
+    }
     const list: RecipientOption[] = []
     const seen = new Set<string>()
     for (const c of contacts || []) {
@@ -162,12 +182,13 @@ export function BroadcastModal() {
         phone: c.phone || jidUser(jid),
         remark,
         avatar: c.avatar,
+        groupId: chatGroupOf.get(jid),
       })
     }
     const addGroup = (jid: string, name?: string, avatar?: string | null) => {
       if (!jid || seen.has(jid)) return
       seen.add(jid)
-      list.push({ jid, kind: 'group', name: name || '群组', phone: undefined, avatar })
+      list.push({ jid, kind: 'group', name: name || '群组', phone: undefined, avatar, groupId: chatGroupOf.get(jid) })
     }
     for (const chat of chats || []) {
       if (chat?.type === 'group' || (chat?.jid || '').endsWith('@g.us')) {
@@ -183,7 +204,18 @@ export function BroadcastModal() {
       return a.name.localeCompare(b.name)
     })
     return list
-  }, [activeAccountId, storeContacts, storeChats, storeGroups, storeMe, fallbackContacts, fallbackChats, fallbackGroups])
+  }, [
+    activeAccountId,
+    storeContacts,
+    storeChats,
+    storeGroups,
+    storeChatGroups,
+    storeMe,
+    fallbackContacts,
+    fallbackChats,
+    fallbackGroups,
+    fallbackChatGroups,
+  ])
 
   // ---- recipients ----
   const [recipients, setRecipients] = useState<Set<string>>(new Set())
@@ -207,6 +239,53 @@ export function BroadcastModal() {
     for (const r of recipientOptions) m.set(r.jid, r.name)
     return m
   }, [recipientOptions])
+
+  // ---- recipient groups (same custom folders as the chat list + 未分组) ----
+  const UNGROUPED_KEY = '__ungrouped__'
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set())
+  const recipientSections = useMemo(() => {
+    const customGroups = (activeAccountId ? storeChatGroups : fallbackChatGroups) || []
+    const defs: Array<{ id: string; name: string; ungrouped?: boolean }> = customGroups
+      .filter((g: any) => g && g.id)
+      .map((g: any) => ({ id: String(g.id), name: String(g.name || '分组') }))
+    defs.push({ id: UNGROUPED_KEY, name: '未分组', ungrouped: true })
+    const valid = new Set(defs.filter((d) => !d.ungrouped).map((d) => d.id))
+    const buckets = new Map<string, RecipientOption[]>()
+    for (const d of defs) buckets.set(d.id, [])
+    for (const r of filteredRecipients) {
+      const key = r.groupId && valid.has(r.groupId) ? r.groupId : UNGROUPED_KEY
+      buckets.get(key)?.push(r)
+    }
+    const filtering = !!recipientQuery.trim() || recipientTab !== 'all'
+    return defs
+      .map((d) => ({ ...d, members: buckets.get(d.id) || [] }))
+      .filter((s) => {
+        if (s.members.length > 0) return true
+        if (filtering) return false
+        if (s.ungrouped) return defs.length === 1
+        return true
+      })
+  }, [activeAccountId, storeChatGroups, fallbackChatGroups, filteredRecipients, recipientQuery, recipientTab])
+
+  const toggleGroupCollapsed = (id: string) => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const toggleGroupRecipients = (members: RecipientOption[]) => {
+    if (sending || !members.length) return
+    setRecipients((prev) => {
+      const next = new Set(prev)
+      const allSelected = members.every((r) => next.has(r.jid))
+      if (allSelected) for (const r of members) next.delete(r.jid)
+      else for (const r of members) next.add(r.jid)
+      return next
+    })
+  }
 
   // ---- message composition ----
   const [kind, setKind] = useState<MsgKind>('text')
@@ -859,45 +938,108 @@ export function BroadcastModal() {
                 {recipientOptions.length === 0 ? '该账号暂未同步到联系人或群组' : '没有匹配的联系人或群组'}
               </div>
             ) : (
-              <ul className="space-y-0.5">
-                {filteredRecipients.map((r) => {
-                  const active = recipients.has(r.jid)
+              <div className="space-y-1">
+                {recipientSections.map((section) => {
+                  const collapsed = collapsedGroups.has(section.id)
+                  const total = section.members.length
+                  const selectedCount = section.members.reduce((n, r) => n + (recipients.has(r.jid) ? 1 : 0), 0)
+                  const allSelected = total > 0 && selectedCount === total
+                  const someSelected = selectedCount > 0 && !allSelected
                   return (
-                    <li key={r.jid}>
-                      <button
-                        type="button"
-                        onClick={() => toggleRecipient(r.jid)}
-                        disabled={sending}
-                        className={cn(
-                          'flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition disabled:opacity-60',
-                          active ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--bg-hover)]',
-                        )}
-                      >
-                        <span
+                    <div key={section.id}>
+                      <div className="flex items-center gap-2 rounded-lg px-1.5 py-1.5 transition hover:bg-[var(--bg-hover)]">
+                        <button
+                          type="button"
+                          role="checkbox"
+                          aria-checked={someSelected ? 'mixed' : allSelected}
+                          aria-label={`${allSelected ? '取消全选' : '全选'}分组 ${section.name}`}
+                          title={
+                            total === 0
+                              ? `分组「${section.name}」暂无可选接收对象`
+                              : allSelected
+                                ? `取消全选分组「${section.name}」内的 ${total} 个接收对象`
+                                : `全选分组「${section.name}」内的 ${total} 个接收对象`
+                          }
+                          onClick={() => toggleGroupRecipients(section.members)}
+                          disabled={sending || total === 0}
                           className={cn(
-                            'flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded border',
-                            active ? 'border-[var(--accent)] bg-[var(--accent)] text-white' : 'border-[var(--border-strong)]',
+                            'flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded border transition disabled:opacity-40',
+                            allSelected
+                              ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                              : someSelected
+                                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-2)]'
+                                : 'border-[var(--border-strong)] bg-transparent',
                           )}
                         >
-                          {active && <Check size={12} strokeWidth={3} />}
-                        </span>
-                        {r.kind === 'group' ? (
-                          <Avatar jid={r.jid} name={r.name} group size={34} />
-                        ) : (
-                          <Avatar jid={r.jid} name={r.name} url={r.avatar} size={34} />
-                        )}
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-[13px] font-medium leading-tight">{r.name}</span>
-                          {r.remark && <span className="block truncate text-[11.5px] leading-tight text-[#10b981]">备注: {r.remark}</span>}
-                          <span className="block truncate text-[11.5px] leading-tight text-[var(--text-secondary)]">
-                            {r.kind === 'group' ? '群组' : r.phone || jidUser(r.jid)}
+                          {allSelected ? <Check size={12} strokeWidth={3} /> : someSelected ? <Minus size={12} strokeWidth={3} /> : null}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleGroupCollapsed(section.id)}
+                          aria-expanded={!collapsed}
+                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                        >
+                          {collapsed ? (
+                            <ChevronRight size={15} className="shrink-0 text-[var(--text-secondary)]" />
+                          ) : (
+                            <ChevronDown size={15} className="shrink-0 text-[var(--text-secondary)]" />
+                          )}
+                          <span
+                            className={cn(
+                              'truncate text-[12.5px] font-medium',
+                              section.ungrouped ? 'text-[var(--text-secondary)]' : 'text-[var(--text-primary)]',
+                            )}
+                          >
+                            {section.name}
                           </span>
-                        </span>
-                      </button>
-                    </li>
+                          <span className="ml-auto shrink-0 pl-2 text-[11.5px] tabular-nums text-[var(--text-secondary)]">{total}</span>
+                        </button>
+                      </div>
+                      {!collapsed && total > 0 && (
+                        <ul className="mt-0.5 space-y-0.5 pl-2">
+                          {section.members.map((r) => {
+                            const active = recipients.has(r.jid)
+                            return (
+                              <li key={r.jid}>
+                                <button
+                                  type="button"
+                                  onClick={() => toggleRecipient(r.jid)}
+                                  disabled={sending}
+                                  className={cn(
+                                    'flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition disabled:opacity-60',
+                                    active ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--bg-hover)]',
+                                  )}
+                                >
+                                  <span
+                                    className={cn(
+                                      'flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded border',
+                                      active ? 'border-[var(--accent)] bg-[var(--accent)] text-white' : 'border-[var(--border-strong)]',
+                                    )}
+                                  >
+                                    {active && <Check size={12} strokeWidth={3} />}
+                                  </span>
+                                  {r.kind === 'group' ? (
+                                    <Avatar jid={r.jid} name={r.name} group size={34} />
+                                  ) : (
+                                    <Avatar jid={r.jid} name={r.name} url={r.avatar} size={34} />
+                                  )}
+                                  <span className="min-w-0 flex-1">
+                                    <span className="block truncate text-[13px] font-medium leading-tight">{r.name}</span>
+                                    {r.remark && <span className="block truncate text-[11.5px] leading-tight text-[#10b981]">备注: {r.remark}</span>}
+                                    <span className="block truncate text-[11.5px] leading-tight text-[var(--text-secondary)]">
+                                      {r.kind === 'group' ? '群组' : r.phone || jidUser(r.jid)}
+                                    </span>
+                                  </span>
+                                </button>
+                              </li>
+                            )
+                          })}
+                        </ul>
+                      )}
+                    </div>
                   )
                 })}
-              </ul>
+              </div>
             )}
           </div>
         </div>
