@@ -47,6 +47,7 @@ export type ModalState =
   | { type: 'joinGroup' }
   | { type: 'statusComposer'; file?: File | null }
   | { type: 'addAccount'; accountId?: string }
+  | { type: 'importAccount' }
   | { type: 'profileEdit'; accountId: string }
   | { type: 'batchContacts' }
   | { type: 'broadcast' }

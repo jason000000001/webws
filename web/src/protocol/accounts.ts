@@ -6,7 +6,23 @@ import { WaClient, setActiveClient } from './client'
 import { dropAccountDb, getAccountDb, setActiveAppDb } from './db'
 import { forgetAccountIdb, getAccountIdb, getRegistryIdb } from './idb'
 import { jidNormalize, jidUser } from './normalize'
+import { parseAppSession, buildCredsFromAppSession } from './appSession'
+import { loadBaileys } from './loader'
 import type { ConnectionCloseInfo, ConnectionSnapshot, MeInfo, MessageDTO } from './types'
+
+export interface ImportAccountResult {
+  accountId: string
+  existed: boolean
+  phone?: string
+  name?: string
+  kind: 'backup' | 'app-session'
+  warning?: string
+}
+
+export interface ImportAccountsOutcome {
+  results: ImportAccountResult[]
+  errors: Array<{ line: number; message: string }>
+}
 
 export interface AccountRecord {
   id: string
@@ -400,7 +416,7 @@ class AccountManager {
    * Import an exported account .txt payload, restore its credentials/metadata
    * into IndexedDB and reconnect automatically.
    */
-  async importAccount(rawText: string): Promise<{ accountId: string; existed: boolean; phone?: string; name?: string }> {
+  private async importBackupAccount(rawText: string): Promise<ImportAccountResult> {
     let data: any
     try {
       data = JSON.parse(String(rawText || '').replace(/^\uFEFF/, ''))
@@ -554,7 +570,161 @@ class AccountManager {
       console.warn('[accounts] imported account connect failed', err)
     }
     this.scheduleEmit()
-    return { accountId, existed: !!existing, phone: rec.phone, name: rec.name }
+    return { accountId, existed: !!existing, phone: rec.phone, name: rec.name, kind: 'backup' as const }
+  }
+
+  /**
+   * Import one APP-registered six/seven-segment session line: writes the
+   * derived Baileys credentials as the account's auth state and connects.
+   */
+  private async importAppSessionLine(line: string, B: any): Promise<ImportAccountResult> {
+    const parsed = parseAppSession(line, B)
+    const creds = buildCredsFromAppSession(B, parsed)
+    const phone = parsed.phone
+    const jid = jidNormalize(`${phone}@s.whatsapp.net`)
+
+    let existing: AccountRecord | undefined
+    for (const r of this.records.values()) {
+      if (phone && r.phone && String(r.phone).replace(/\D/g, '') === phone) {
+        existing = r
+        break
+      }
+      if (r.jid && jidNormalize(r.jid) === jid) {
+        existing = r
+        break
+      }
+    }
+    const accountId = existing?.id || `acc_${randomHex(8)}`
+
+    const prev = this.clients.get(accountId)
+    if (prev) {
+      try {
+        prev.flushAuth?.()
+      } catch {
+        // ignore
+      }
+      try {
+        prev.dispose()
+      } catch {
+        // ignore
+      }
+      this.clients.delete(accountId)
+      this.snapshots.delete(accountId)
+    }
+    dropAccountDb(accountId)
+    forgetAccountIdb(accountId)
+
+    const idb = getAccountIdb(accountId)
+    const db = await idb.open()
+    const credsJson = JSON.stringify(creds, B.BufferJSON.replacer)
+    await new Promise<void>((resolve, reject) => {
+      try {
+        const tx = db.transaction('auth', 'readwrite')
+        const os = tx.objectStore('auth')
+        os.clear()
+        os.put(credsJson, 'creds')
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error || new Error('写入认证数据失败'))
+        tx.onabort = () => reject(tx.error || new Error('写入认证数据失败'))
+      } catch (err) {
+        reject(err)
+      }
+    })
+
+    const me: MeInfo = {
+      jid,
+      name: existing?.name,
+      phone,
+      avatar: existing?.avatar ?? undefined,
+    }
+    try {
+      await new Promise<void>((resolve) => {
+        try {
+          const tx = db.transaction('kv', 'readwrite')
+          tx.objectStore('kv').put(me, 'me')
+          tx.oncomplete = () => resolve()
+          tx.onerror = () => resolve()
+          tx.onabort = () => resolve()
+        } catch {
+          resolve()
+        }
+      })
+    } catch {
+      // ignore
+    }
+
+    const rec: AccountRecord = {
+      ...(existing || {}),
+      id: accountId,
+      name: existing?.name,
+      phone,
+      jid: existing?.jid || jid,
+      lid: existing?.lid,
+      avatar: existing?.avatar ?? null,
+      addedAt: existing?.addedAt || Date.now(),
+      lastConnectedAt: existing?.lastConnectedAt,
+      loggedOut: false,
+    }
+    await this.saveRecord(rec)
+
+    try {
+      await this.connectAccount(accountId)
+    } catch (err) {
+      console.warn('[accounts] imported APP session connect failed', err)
+    }
+    this.scheduleEmit()
+    return {
+      accountId,
+      existed: !!existing,
+      phone,
+      name: rec.name,
+      kind: 'app-session',
+      warning: parsed.identityFallback
+        ? 'Identity 私钥段不完整或顺序异常，已按可用密钥重建 Identity 密钥对'
+        : undefined,
+    }
+  }
+
+  /**
+   * Accept either a `webws-account-backup` JSON export, or plain text with one
+   * APP six-segment session string per line (blank lines and `#` comments are
+   * ignored). Returns per-account results plus per-line parse errors.
+   */
+  async importAccountsText(rawText: string): Promise<ImportAccountsOutcome> {
+    const text = String(rawText ?? '')
+      .replace(/^\uFEFF/, '')
+      .trim()
+    if (!text) throw new Error('导入内容为空')
+    if (text.startsWith('{')) {
+      return { results: [await this.importBackupAccount(text)], errors: [] }
+    }
+    const lines = text
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter((s) => s && !s.startsWith('#'))
+    if (!lines.length) throw new Error('未找到有效的账号或 session 数据')
+    const B = await loadBaileys()
+    const results: ImportAccountResult[] = []
+    const errors: Array<{ line: number; message: string }> = []
+    for (let i = 0; i < lines.length; i++) {
+      try {
+        results.push(await this.importAppSessionLine(lines[i], B))
+      } catch (err: any) {
+        errors.push({ line: i + 1, message: String(err?.message || err) })
+      }
+    }
+    if (!results.length) {
+      if (lines.length === 1) throw new Error(`第 ${errors[0].line} 行：${errors[0].message}`)
+      throw new Error(`第 ${errors[0].line} 行：${errors[0].message}`)
+    }
+    return { results, errors }
+  }
+
+  /** Convenience single-account import (backup JSON or one session string). */
+  async importAccount(rawText: string): Promise<ImportAccountResult> {
+    const outcome = await this.importAccountsText(rawText)
+    if (!outcome.results.length) throw new Error(outcome.errors[0]?.message || '导入失败')
+    return outcome.results[0]
   }
 
   /** Skip reconnect backoff for every account that is currently waiting to reconnect. */

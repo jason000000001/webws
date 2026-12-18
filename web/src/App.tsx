@@ -16,6 +16,7 @@ import { SettingsModal } from './ui/modals/SettingsModal'
 import { MediaViewer } from './ui/modals/MediaViewer'
 import { StatusComposer, StatusViewer } from './ui/modals/Status'
 import { AddAccountModal } from './ui/modals/AddAccountModal'
+import { ImportAccountModal } from './ui/modals/ImportAccountModal'
 import { ProfileEditModal } from './ui/modals/ProfileEditModal'
 import { BatchContactsModal } from './ui/modals/BatchContactsModal'
 import { BroadcastModal } from './ui/modals/BroadcastModal'
@@ -136,6 +137,7 @@ export function App() {
       {modal?.type === 'settings' && <SettingsModal />}
       {modal?.type === 'statusComposer' && <StatusComposer initialFile={modal.file} />}
       {modal?.type === 'addAccount' && <AddAccountModal accountId={modal.accountId} />}
+      {modal?.type === 'importAccount' && <ImportAccountModal />}
       {modal?.type === 'profileEdit' && <ProfileEditModal accountId={modal.accountId} />}
       {modal?.type === 'batchContacts' && <BatchContactsModal />}
       {modal?.type === 'broadcast' && <BroadcastModal />}

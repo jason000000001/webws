@@ -213,6 +213,15 @@ export function AddAccountModal({ accountId }: { accountId?: string }) {
         {snap.status !== 'connected' && (
           <div className="mt-6 text-center text-[12px] leading-relaxed text-[var(--text-muted)]">
             二维码会定时自动刷新。扫码成功后账号将自动添加到左侧账号列表。
+            <div className="mt-2">
+              <button
+                type="button"
+                onClick={() => setModal({ type: 'importAccount' })}
+                className="text-[12.5px] text-[var(--accent-2)] hover:underline"
+              >
+                已有 APP 注册的六段 session 或账号备份？直接导入
+              </button>
+            </div>
           </div>
         )}
       </div>

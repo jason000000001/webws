@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react'
+import React, { useMemo, useState } from 'react'
 import {
   Plus,
   MessageCircle,
@@ -142,33 +142,7 @@ export function AccountsListColumn() {
   const setModal = useUi((s) => s.setModal)
   const [query, setQuery] = useState('')
   const [menu, setMenu] = useState<{ x: number; y: number; account: AccountView } | null>(null)
-  const importRef = useRef<HTMLInputElement>(null)
-  const toast = useUi((s) => s.toast)
-  const refreshAccounts = useUi((s) => s.refreshAccounts)
-  const { enterChats, menuItems, exportAccount } = useAccountActions()
-
-  const onImportFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || [])
-    e.target.value = ''
-    if (!files.length) return
-    let ok = 0
-    let lastId: string | null = null
-    for (const f of files) {
-      try {
-        const text = await f.text()
-        const res = await accounts.importAccount(text)
-        ok++
-        lastId = res.accountId
-        toast(`已导入账号${res.phone ? ' +' + res.phone : res.name ? ' ' + res.name : ''}，正在恢复登录…`, 'success')
-      } catch (err: any) {
-        toast(`${f.name}: ${err?.message || '导入失败'}`, 'error')
-      }
-    }
-    if (ok) {
-      refreshAccounts()
-      if (lastId) useUi.getState().selectAccount(lastId)
-    }
-  }
+  const { enterChats, menuItems } = useAccountActions()
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -192,7 +166,6 @@ export function AccountsListColumn() {
             <h1 className="mt-1.5 text-[30px] font-semibold leading-none tracking-tight">账号</h1>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <input ref={importRef} type="file" accept=".txt,text/plain" multiple className="hidden" onChange={(e) => void onImportFiles(e)} />
             <button
               type="button"
               onClick={() => setModal({ type: 'broadcast' })}
@@ -213,8 +186,8 @@ export function AccountsListColumn() {
             </button>
             <button
               type="button"
-              onClick={() => importRef.current?.click()}
-              title="导入账号（.txt）"
+              onClick={() => setModal({ type: 'importAccount' })}
+              title="导入账号（APP 六段 session / 账号备份 .txt）"
               aria-label="导入账号"
               className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-panel)] text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
             >

@@ -250,15 +250,21 @@ export class WaClient {
 
     const B = this.B!
     try {
+      // APP-imported accounts are the phone's primary device (device id 0).
+      // Those need a mobile client payload (Android browser preset) and an
+      // Android app version; ordinary QR-paired companions stay on Web.
+      const credMeId = String(this.auth!.state.creds?.me?.id || '')
+      const meMatch = /^(\d+)(?::(\d+))?@/.exec(credMeId)
+      const isPrimaryDevice = !!meMatch && (!meMatch[2] || meMatch[2] === '0')
       const sock = B.makeWASocket({
-        version: (B.DEFAULT_CONNECTION_CONFIG as any).version,
+        version: isPrimaryDevice ? [2, 26, 41] : (B.DEFAULT_CONNECTION_CONFIG as any).version,
         auth: {
           creds: this.auth!.state.creds,
           keys: B.makeCacheableSignalKeyStore(this.auth!.state.keys, this.logger as any),
         },
         logger: this.logger as any,
         printQRInTerminal: false,
-        browser: B.Browsers.ubuntu('Chrome'),
+        browser: isPrimaryDevice ? ['Chrome', 'Android', ''] : B.Browsers.ubuntu('Chrome'),
         syncFullHistory: true,
         shouldSyncHistoryMessage: () => true,
         markOnlineOnConnect: false,
@@ -429,6 +435,9 @@ export class WaClient {
         break
       case 403:
         text = '账号被禁止访问'
+        break
+      case 405:
+        text = '客户端版本过低'
         break
       case 408:
         text = '网络超时或连接中断'
@@ -955,6 +964,24 @@ export class WaClient {
       this.syncProgress = { active: false }
       if (this.manualClose) {
         this.setSnapshot({ status: 'idle', qr: null, pairingCode: null })
+        return
+      }
+      // 403 (forbidden/banned) and 405 (client version too low) won't fix
+      // themselves by reconnecting; surface the reason instead of spinning.
+      if (statusCode === 403 || statusCode === 405) {
+        this.setSnapshot({
+          status: 'error',
+          qr: null,
+          pairingCode: null,
+          error: `${closed.text}（${statusCode}）`,
+          closeInfo: {
+            code: statusCode,
+            reason: closed.text,
+            attempt: 1,
+            at: Date.now(),
+            initiatedBy: closed.initiatedBy,
+          },
+        })
         return
       }
       // Always keep trying: including 440 (connection replaced) — the other
