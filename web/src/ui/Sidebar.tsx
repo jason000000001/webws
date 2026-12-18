@@ -219,6 +219,21 @@ export function ChatListColumn() {
     }
     try {
       await db.updateChat(chat.jid, { name: v })
+      // Keep the contact's saved name in sync so group message sender labels
+      // and contact info also show the remark.
+      if (chat.type === 'dm' && !jidIsGroup(chat.jid)) {
+        const c = db.getContact(chat.jid)
+        try {
+          await db.upsertContact({
+            jid: c?.jid || chat.jid,
+            lid: c?.lid,
+            phone: c?.phone || chat.phone,
+            name: v,
+          })
+        } catch {
+          // ignore contact sync failure; chat name is already updated
+        }
+      }
       toast('备注已更新', 'success')
     } catch (err: any) {
       toast(err?.message || '更新备注失败', 'error')

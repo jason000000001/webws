@@ -218,7 +218,16 @@ export function MediaViewer() {
 
   const url = msg.mediaUrl
   const chat = db.getChat(msg.chatJid)
-  const sender = msg.fromMe ? '你' : msg.senderName || contactDisplayName(db.getContact(msg.participant || msg.fromJid)) || (chat ? chat.name : '') || formatPhone(jidUser(msg.fromJid))
+  const senderContact = msg.fromMe ? undefined : db.getContact(msg.participant || msg.fromJid)
+  const sender = msg.fromMe
+    ? '你'
+    : senderContact?.name ||
+      senderContact?.username ||
+      senderContact?.verifiedName ||
+      msg.senderName ||
+      contactDisplayName(senderContact) ||
+      (chat ? chat.name : '') ||
+      formatPhone(jidUser(msg.fromJid))
   const caption = media.caption || (msg.content.type === 'text' ? msg.text : '') || ''
 
   const download = async () => {

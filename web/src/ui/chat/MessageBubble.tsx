@@ -104,8 +104,18 @@ function previewIcon(t?: string) {
 function senderLabel(msg: MessageDTO, isGroup: boolean): string {
   if (msg.fromMe) return '你'
   if (!isGroup) return ''
-  const c = db.getContact(msg.participant || msg.fromJid)
-  return msg.senderName || (c ? contactDisplayName(c) : '') || formatPhone(jidUser(msg.participant || msg.fromJid))
+  const jid = msg.participant || msg.fromJid || ''
+  const c = db.getContact(jid)
+  // Official WhatsApp prefers the address-book / remark name over the
+  // sender's own push name, so group bubbles match the chat list label.
+  const saved = c?.name || c?.username || c?.verifiedName || ''
+  return (
+    saved ||
+    msg.senderName ||
+    (c?.notify && c.notify !== '~' ? c.notify : '') ||
+    (c ? formatPhone(c.phone || jidUser(c.jid)) : '') ||
+    formatPhone(jidUser(jid))
+  )
 }
 
 function Ticks({ msg }: { msg: MessageDTO }) {
@@ -1276,7 +1286,21 @@ export function MessageBubble({ msg, chat, isGroup, flash, selectionMode, select
               <span className="w-[3px] shrink-0 rounded-full bg-[var(--quote-bar)]" />
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[12px] font-medium text-[var(--quote-bar)]">
-                  {content.quoted.fromMe ? '你' : content.quoted.senderName || (content.quoted.sender ? contactDisplayName(db.getContact(content.quoted.sender)) || formatPhone(jidUser(content.quoted.sender)) : '') || '消息'}
+                  {content.quoted.fromMe
+                    ? '你'
+                    : (() => {
+                        if (!content.quoted.sender) return content.quoted.senderName || '消息'
+                        const qc = db.getContact(content.quoted.sender)
+                        return (
+                          qc?.name ||
+                          qc?.username ||
+                          qc?.verifiedName ||
+                          content.quoted.senderName ||
+                          contactDisplayName(qc) ||
+                          formatPhone(jidUser(content.quoted.sender)) ||
+                          '消息'
+                        )
+                      })()}
                 </span>
                 <span className="mt-0.5 flex items-center gap-1 truncate text-[12px] text-[var(--text-bubble-meta)]">
                   {previewIcon(content.quoted.preview.type)}

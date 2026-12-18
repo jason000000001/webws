@@ -145,12 +145,12 @@ export function ReadListModal({ chatJid, msgId }: { chatJid: string; msgId: stri
       if (seen.has(dedupeKey)) return
       seen.add(dedupeKey)
       const nameCandidates = [
-        p?.name,
-        p?.notify && p.notify !== '~' ? p.notify : '',
         c?.name,
-        c?.notify && c.notify !== '~' ? c.notify : '',
         c?.username,
         c?.verifiedName,
+        p?.name,
+        p?.notify && p.notify !== '~' ? p.notify : '',
+        c?.notify && c.notify !== '~' ? c.notify : '',
       ]
       const rawName = nameCandidates.find((x: any) => x && String(x).trim()) as string | undefined
       const name =

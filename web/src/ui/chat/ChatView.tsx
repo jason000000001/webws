@@ -102,7 +102,7 @@ export function ChatView() {
         const names = group.participants.slice(0, 3).map((p) => {
           if (p.jid === me?.jid || p.jid === me?.lid) return '你'
           const c = db.getContact(p.jid) || (p.lid ? db.getContact(p.lid) : undefined)
-          return p.name || p.notify || (/^\d+$/.test(p.phone || '') ? '' : p.phone || '') || contactDisplayName(c) || formatPhone(p.phone || jidUser(p.jid))
+          return c?.name || c?.username || c?.verifiedName || p.name || p.notify || (/^\d+$/.test(p.phone || '') ? '' : p.phone || '') || contactDisplayName(c) || formatPhone(p.phone || jidUser(p.jid))
         })
         return names.join('、') + (group.participants.length > 3 ? ` 等 ${group.participants.length} 人` : '')
       }

@@ -325,7 +325,7 @@ function GroupInfo({ chat }: { chat: ChatDTO }) {
 
   const pName = (p: GroupParticipantDTO) => {
     const c = db.getContact(p.jid) || (p.lid ? db.getContact(p.lid) : undefined)
-    return p.name || p.notify || contactDisplayName(c) || (p.phone ? '' : p.phone || '') || formatPhone(p.phone || jidUser(p.lid || p.jid))
+    return c?.name || c?.username || c?.verifiedName || p.name || p.notify || contactDisplayName(c) || (p.phone ? '' : p.phone || '') || formatPhone(p.phone || jidUser(p.lid || p.jid))
   }
 
   const copyInvite = async () => {
