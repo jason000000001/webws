@@ -953,6 +953,7 @@ export function MessageBubble({ msg, chat, isGroup, flash, selectionMode, select
   const setForwardMessage = useUi((s) => s.setForwardMessage)
   const openMediaViewer = useUi((s) => s.openMediaViewer)
   const jumpToMessage = useUi((s) => s.jumpToMessage)
+  const setModal = useUi((s) => s.setModal)
   const toast = useUi((s) => s.toast)
   const selectChat = useUi((s) => s.selectChat)
   const loadMedia = useUi((s) => s.loadMedia)
@@ -1088,6 +1089,15 @@ export function MessageBubble({ msg, chat, isGroup, flash, selectionMode, select
       onClick: () => void wa.starMessage(msg.chatJid, msg.msgId, !msg.starred),
     },
     ...(onStartSelect ? [{ label: '选择', icon: <CheckCheck size={16} />, onClick: () => onStartSelect(msg) }] : []),
+    ...(fromMe && isGroup && content.type !== 'system' && content.type !== 'call'
+      ? [
+          {
+            label: '已读列表',
+            icon: <CheckCheck size={16} />,
+            onClick: () => setModal({ type: 'readList', chatJid: msg.chatJid, msgId: msg.msgId }),
+          },
+        ]
+      : []),
     ...(content.media
       ? [
           { label: '下载', icon: <Download size={16} />, onClick: () => void downloadMedia() },

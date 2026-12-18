@@ -52,6 +52,7 @@ export type ModalState =
   | { type: 'batchContacts' }
   | { type: 'broadcast' }
   | { type: 'stats' }
+  | { type: 'readList'; chatJid: string; msgId: string }
 
 export interface ToastItem {
   id: number
