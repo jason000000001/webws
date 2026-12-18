@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { Camera, Loader2, Check, LogOut, Moon, Sun, Volume2, Bell, Trash2, ShieldCheck, Smartphone, Info } from 'lucide-react'
+import { Camera, Loader2, Check, LogOut, Moon, Sun, Volume2, Bell, Trash2, Info } from 'lucide-react'
 import { useUi } from '../../state/store'
 import {
   getNotificationSupport,
@@ -15,7 +15,6 @@ import { AvatarEditorModal } from './AvatarEditorModal'
 
 export function SettingsModal() {
   const me = useUi((s) => s.me)
-  const conn = useUi((s) => s.conn)
   const theme = useUi((s) => s.theme)
   const soundEnabled = useUi((s) => s.soundEnabled)
   const notifyEnabled = useUi((s) => s.notifyEnabled)
@@ -345,25 +344,6 @@ export function SettingsModal() {
           </div>
         </section>
 
-        {/* About */}
-        <section>
-          <h3 className="mb-3 text-[13px] font-medium uppercase tracking-wide text-[var(--text-secondary)]">关于</h3>
-          <div className="space-y-2 rounded-xl bg-[var(--bg-panel)] p-4 text-[12.5px] text-[var(--text-secondary)]">
-            <div className="flex items-center gap-2 text-[var(--text-primary)]">
-              <ShieldCheck size={16} className="text-[var(--accent-2)]" />
-              <span className="font-medium">WebWS · 纯浏览器 WhatsApp 网页客户端</span>
-            </div>
-            <p className="leading-relaxed">
-              本页面不依赖任何后端服务：直接在浏览器中运行 WhatsApp Web 多设备协议（Noise 握手、Signal 端到端加密、Sender Key 群组加密，均为 WASM 实现），通过 WSS 连接 WhatsApp 官方服务器。账号凭证与聊天记录仅保存在本机浏览器的 IndexedDB 中。
-            </p>
-            <div className="flex items-center gap-2">
-              <Smartphone size={14} /> 连接状态：{conn.status === 'connected' ? '已连接' : conn.status}
-            </div>
-            <div className="flex items-center gap-2">
-              <Info size={14} /> 协议库：Baileys 7.2.3 · 界面：React + Vite + Tailwind
-            </div>
-          </div>
-        </section>
       </div>
     </Modal>
     {avatarFile && (
