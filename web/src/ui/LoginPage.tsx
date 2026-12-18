@@ -26,10 +26,10 @@ import {
 } from '../state/backend'
 
 const FEATURES = [
-  { icon: <ShieldCheck size={17} />, title: '端到端加密', desc: '协议直连，本地密钥隔离存储' },
-  { icon: <Users size={17} />, title: '多账号并行', desc: '多个 WhatsApp 账号统一管理' },
-  { icon: <Zap size={17} />, title: '实时同步', desc: '消息、状态与统计实时更新' },
-  { icon: <Globe size={17} />, title: '后端联动', desc: '进粉记录与联系人资料云端同步' },
+  { icon: <ShieldCheck size={17} />, title: '专注客户沟通', desc: '消息集中处理，快速响应咨询' },
+  { icon: <Users size={17} />, title: '多号协同办公', desc: '业务账号统一管理，互不干扰' },
+  { icon: <Zap size={17} />, title: '客户及时跟进', desc: '来访、圈粉与联系人资料自动记录' },
+  { icon: <Globe size={17} />, title: '工作数据同步', desc: '客户信息与跟进记录云端留存' },
 ]
 
 /** Full-screen system login page with a WhatsApp-inspired dark glass aesthetic. */
@@ -117,12 +117,12 @@ export function LoginPage({
             </div>
           </div>
           <h1 className="mt-7 max-w-[540px] text-[30px] font-semibold leading-[1.35] tracking-tight text-white/95">
-            让多个 WhatsApp 账号，
+            专注每一位客户，
             <br />
-            在一个浏览器里<span className="login-gradient-text">高效协作</span>。
+            让沟通与跟进<span className="login-gradient-text">更高效</span>。
           </h1>
           <p className="mt-4 max-w-[500px] text-[14px] leading-relaxed text-white/55">
-            纯浏览器运行 WhatsApp 官方多设备协议，账号数据独立隔离；接入接粉后端，来访、主动圈粉与联系人资料统一记录同步。
+            为日常客户沟通与销售跟进而设计：统一处理消息、及时响应咨询、自动记录来访与圈粉数据，把重复操作交给系统，把时间用在真正重要的客户身上。
           </p>
 
           <div className="mt-8 grid max-w-[540px] grid-cols-2 gap-3">
@@ -153,7 +153,7 @@ export function LoginPage({
             <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#25d366]/20 text-[#7ef0b4]">
               <Check size={13} />
             </span>
-            多账号在线 · 实时同步中
+            高效响应 · 客户跟进不间断
           </div>
         </div>
 
