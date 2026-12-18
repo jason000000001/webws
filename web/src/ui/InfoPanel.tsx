@@ -21,6 +21,7 @@ import {
   Crown,
   Users,
   UserCheck,
+  Camera,
 } from 'lucide-react'
 import { useActiveChat, useUi } from '../state/store'
 import { db, contactDisplayName, chatDisplayName } from '../protocol/db'
@@ -214,6 +215,8 @@ function GroupInfo({ chat }: { chat: ChatDTO }) {
   const [addOpen, setAddOpen] = useState(false)
   const [memberMenu, setMemberMenu] = useState<{ x: number; y: number; p: GroupParticipantDTO } | null>(null)
   const [busy, setBusy] = useState(false)
+  const [avatarBusy, setAvatarBusy] = useState(false)
+  const avatarInputRef = useRef<HTMLInputElement>(null)
   const [metaError, setMetaError] = useState<string | null>(null)
 
   const group: GroupDTO | undefined = groups[chat.jid] || db.getGroup(chat.jid)
@@ -265,7 +268,24 @@ function GroupInfo({ chat }: { chat: ChatDTO }) {
   const myJid = me?.jid
   const myLid = me?.lid
   const meParticipant = group?.participants.find((p) => p.jid === myJid || p.jid === myLid || p.lid === myLid || p.phone === me?.phone)
-  const amAdmin = meParticipant?.admin === 'admin' || meParticipant?.admin === 'superadmin'
+  const amAdmin = meParticipant?.admin === 'admin' || meParticipant?.admin === 'superadmin' || !!group?.owner && (group.owner === myJid || (!!myLid && group.owner === myLid))
+  // Only group owner/admins may modify group title, announcement/description and avatar.
+  const canEditInfo = !!group && amAdmin
+
+  const onPickGroupAvatar = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0]
+    e.target.value = ''
+    if (!f) return
+    setAvatarBusy(true)
+    try {
+      await wa.updateGroupAvatar(chat.jid, f)
+      toast('群头像已更新', 'success')
+    } catch (err: any) {
+      toast(friendlyErr(err), 'error')
+    } finally {
+      setAvatarBusy(false)
+    }
+  }
 
   const sortedParticipants = useMemo(() => {
     if (!group) return []
@@ -389,7 +409,48 @@ function GroupInfo({ chat }: { chat: ChatDTO }) {
       )}
       {/* Header */}
       <div className="flex flex-col items-center border-b border-[var(--border-color)] px-6 py-7">
-        <Avatar jid={chat.jid} name={group.subject} url={chat.avatar} size={132} group onClick={() => void run(() => wa.refreshAvatar(chat.jid, true))} />
+        <div className="relative">
+          <Avatar jid={chat.jid} name={group.subject} url={chat.avatar} size={132} group onClick={() => void run(() => wa.refreshAvatar(chat.jid, true))} />
+          {canEditInfo && (
+            <>
+              <button
+                type="button"
+                onClick={() => avatarInputRef.current?.click()}
+                disabled={avatarBusy}
+                title="更换群头像"
+                aria-label="更换群头像"
+                className="absolute -bottom-1 -right-1 flex h-9 w-9 items-center justify-center rounded-full border-2 border-[var(--bg-panel)] bg-[var(--accent)] text-white shadow-md transition hover:brightness-110 disabled:opacity-50"
+              >
+                {avatarBusy ? <Loader2 size={16} className="animate-spin" /> : <Camera size={16} />}
+              </button>
+              <input ref={avatarInputRef} type="file" accept="image/*" className="hidden" onChange={(e) => void onPickGroupAvatar(e)} />
+            </>
+          )}
+        </div>
+        {(canEditInfo || chat.avatar) && (
+          <div className="mt-2.5 flex items-center gap-3 text-[12px]">
+            {canEditInfo && (
+              <button
+                type="button"
+                disabled={avatarBusy}
+                onClick={() => avatarInputRef.current?.click()}
+                className="text-[var(--accent-2)] hover:underline disabled:opacity-50"
+              >
+                更换群头像
+              </button>
+            )}
+            {canEditInfo && chat.avatar && (
+              <button
+                type="button"
+                disabled={avatarBusy || busy}
+                onClick={() => void run(() => wa.removeGroupAvatar(chat.jid), '群头像已移除')}
+                className="text-[var(--text-secondary)] hover:underline disabled:opacity-50"
+              >
+                移除群头像
+              </button>
+            )}
+          </div>
+        )}
         {editingSubject ? (
           <div className="mt-4 flex w-full items-center gap-2">
             <input
@@ -399,13 +460,13 @@ function GroupInfo({ chat }: { chat: ChatDTO }) {
               className="min-w-0 flex-1 rounded-lg bg-[var(--bg-input)] px-3 py-2 text-center text-[16px] text-[var(--text-primary)]"
             />
             <IconBtn
-              title="保存"
-              disabled={busy || !subjectDraft.trim()}
+              title="保存群标题"
+              disabled={busy || !subjectDraft.trim() || subjectDraft.trim() === (group.subject || '')}
               onClick={() =>
                 void run(async () => {
                   await wa.updateGroupSettings(chat.jid, { subject: subjectDraft.trim() })
                   setEditingSubject(false)
-                }, '群组名称已更新')
+                }, '群标题已更新')
               }
             >
               <Check size={18} />
@@ -415,19 +476,21 @@ function GroupInfo({ chat }: { chat: ChatDTO }) {
             </IconBtn>
           </div>
         ) : (
-          <div className="mt-4 flex items-center gap-2">
+          <div className="mt-4 flex max-w-full items-center gap-2">
             <span className="max-w-full break-words text-center text-[20px] font-medium">{group.subject || chat.name}</span>
-            <button
-              type="button"
-              className="rounded-full p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-              title="修改群组名称"
-              onClick={() => {
-                setSubjectDraft(group.subject || '')
-                setEditingSubject(true)
-              }}
-            >
-              <Pencil size={15} />
-            </button>
+            {canEditInfo && (
+              <button
+                type="button"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-[11.5px] text-[var(--accent-2)] transition hover:bg-[var(--bg-hover)]"
+                title="修改群标题"
+                onClick={() => {
+                  setSubjectDraft(group.subject || '')
+                  setEditingSubject(true)
+                }}
+              >
+                <Pencil size={13} /> 修改
+              </button>
+            )}
           </div>
         )}
         <div className="mt-1 flex items-center gap-2 text-[13px] text-[var(--text-secondary)]">
@@ -437,21 +500,21 @@ function GroupInfo({ chat }: { chat: ChatDTO }) {
         {meParticipant?.admin && <div className="mt-2 rounded-full bg-[var(--accent-soft)] px-3 py-0.5 text-[11.5px] text-[var(--accent-2)]">{meParticipant.admin === 'superadmin' ? '群主' : '管理员'}</div>}
       </div>
 
-      {/* Description */}
+      {/* Group description / announcement */}
       <div className="border-b border-[var(--border-color)] px-5 py-4">
-        <div className="mb-1 flex items-center justify-between">
-          <span className="text-[12px] text-[var(--text-secondary)]">群组描述</span>
-          {!editingDesc && (
+        <div className="mb-1.5 flex items-center justify-between gap-2">
+          <span className="text-[12px] text-[var(--text-secondary)]">群公告（群组描述）</span>
+          {!editingDesc && canEditInfo && (
             <button
               type="button"
-              className="rounded-full p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-              title="编辑群组描述"
+              className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11.5px] text-[var(--accent-2)] transition hover:bg-[var(--bg-hover)]"
+              title="编辑群公告"
               onClick={() => {
                 setDescDraft(group.description || '')
                 setEditingDesc(true)
               }}
             >
-              <Pencil size={14} />
+              <Pencil size={12} /> 编辑群公告
             </button>
           )}
         </div>
@@ -461,30 +524,39 @@ function GroupInfo({ chat }: { chat: ChatDTO }) {
               autoFocus
               value={descDraft}
               onChange={(e) => setDescDraft(e.target.value)}
-              rows={3}
-              className="w-full resize-none rounded-lg bg-[var(--bg-input)] px-3 py-2 text-[14px] text-[var(--text-primary)]"
+              rows={4}
+              placeholder="输入群公告内容…"
+              className="w-full resize-none rounded-lg bg-[var(--bg-input)] px-3 py-2 text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
             />
-            <div className="mt-2 flex justify-end gap-2">
-              <button type="button" className="rounded-full px-3 py-1.5 text-sm text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]" onClick={() => setEditingDesc(false)}>
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                className="rounded-full bg-[var(--accent)] px-4 py-1.5 text-sm font-medium text-white disabled:opacity-60"
-                onClick={() =>
-                  void run(async () => {
-                    await wa.updateGroupSettings(chat.jid, { description: descDraft.trim() })
-                    setEditingDesc(false)
-                  }, '群组描述已更新')
-                }
-              >
-                保存
-              </button>
+            <div className="mt-2 flex items-center justify-between gap-2">
+              <span className="text-[11px] text-[var(--text-muted)]">群公告会展示给所有群成员</span>
+              <div className="flex gap-2">
+                <button type="button" className="rounded-full px-3 py-1.5 text-sm text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]" onClick={() => setEditingDesc(false)}>
+                  取消
+                </button>
+                <button
+                  type="button"
+                  disabled={busy || descDraft.trim() === (group.description || '')}
+                  className="rounded-full bg-[var(--accent)] px-4 py-1.5 text-sm font-medium text-white disabled:opacity-60"
+                  onClick={() =>
+                    void run(async () => {
+                      await wa.updateGroupSettings(chat.jid, { description: descDraft.trim() })
+                      setEditingDesc(false)
+                    }, '群公告已更新')
+                  }
+                >
+                  保存
+                </button>
+              </div>
             </div>
           </div>
         ) : (
-          <div className={cn('whitespace-pre-wrap break-words text-[14px]', !group.description && 'italic text-[var(--text-muted)]')}>{group.description || '暂无描述'}</div>
+          <>
+            <div className={cn('whitespace-pre-wrap break-words text-[14px] leading-relaxed', !group.description && 'italic text-[var(--text-muted)]')}>
+              {group.description || '暂无群公告'}
+            </div>
+            {!canEditInfo && <div className="mt-1.5 text-[11px] text-[var(--text-muted)]">仅群主和管理员可以修改群标题、群公告和群头像</div>}
+          </>
         )}
       </div>
 

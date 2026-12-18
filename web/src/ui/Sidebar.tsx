@@ -452,35 +452,41 @@ export function ChatListColumn() {
             >
               <Plus size={20} />
             </button>
-            <IconBtn title="统计面板" onClick={() => setModal({ type: 'stats' })}>
-              <BarChart3 size={19} />
-            </IconBtn>
-            <IconBtn
-              title={bulkMode ? '退出批量管理' : '批量管理会话'}
-              onClick={() => {
-                setMenuGroup(null)
-                if (bulkMode) {
-                  exitBulk()
-                } else {
-                  setBulkMode(true)
-                  setSelectedJids(new Set())
-                }
-              }}
-              active={bulkMode}
-            >
-              <CheckCheck size={19} />
-            </IconBtn>
-            <IconBtn
-              title="菜单"
-              onClick={(e) => {
-                const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
-                setMenuChat(null)
-                setMenuGroup(null)
-                setMenuAt({ x: r.right - 210, y: r.bottom + 4 })
-              }}
-            >
-              <MoreVertical size={19} />
-            </IconBtn>
+            <span data-tour="stats-btn" className="inline-flex">
+              <IconBtn title="统计面板" onClick={() => setModal({ type: 'stats' })}>
+                <BarChart3 size={19} />
+              </IconBtn>
+            </span>
+            <span data-tour="bulk-btn" className="inline-flex">
+              <IconBtn
+                title={bulkMode ? '退出批量管理' : '批量管理会话'}
+                onClick={() => {
+                  setMenuGroup(null)
+                  if (bulkMode) {
+                    exitBulk()
+                  } else {
+                    setBulkMode(true)
+                    setSelectedJids(new Set())
+                  }
+                }}
+                active={bulkMode}
+              >
+                <CheckCheck size={19} />
+              </IconBtn>
+            </span>
+            <span data-tour="chat-menu" className="inline-flex">
+              <IconBtn
+                title="菜单"
+                onClick={(e) => {
+                  const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
+                  setMenuChat(null)
+                  setMenuGroup(null)
+                  setMenuAt({ x: r.right - 210, y: r.bottom + 4 })
+                }}
+              >
+                <MoreVertical size={19} />
+              </IconBtn>
+            </span>
           </div>
         </div>
         <div className="relative mt-4">
@@ -502,7 +508,7 @@ export function ChatListColumn() {
             </button>
           )}
         </div>
-        <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1.5">
+        <div data-tour="filters" className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1.5">
           {(
             [
               { key: 'all', label: '全部', help: '显示全部未归档会话' },

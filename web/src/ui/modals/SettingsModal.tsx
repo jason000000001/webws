@@ -10,6 +10,7 @@ import {
 import { wa } from '../../protocol/client'
 import { formatPhone } from '../../protocol/normalize'
 import { Avatar, Modal, Toggle, cn } from '../common'
+import { resetTourDone, startTour } from '../../state/tour'
 
 export function SettingsModal() {
   const me = useUi((s) => s.me)
@@ -266,6 +267,26 @@ export function SettingsModal() {
                 </button>
                 <Toggle checked={soundEnabled} onChange={setSoundEnabled} />
               </div>
+            </div>
+            <div className="flex items-center justify-between gap-3 rounded-lg px-3 py-2.5">
+              <div className="flex items-center gap-3">
+                <Info size={18} className="text-[var(--text-secondary)]" />
+                <div>
+                  <div className="text-sm">新手引导</div>
+                  <div className="text-[12px] text-[var(--text-secondary)]">重新查看添加账号、切换/删除账号与菜单功能教学</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setModal(null)
+                  resetTourDone()
+                  startTour()
+                }}
+                className="shrink-0 rounded-full border border-[var(--border-strong)] px-3 py-1.5 text-[12.5px] font-medium text-[var(--accent-2)] transition hover:bg-[var(--bg-hover)]"
+              >
+                重新查看
+              </button>
             </div>
             <div className="flex items-center justify-between gap-3 rounded-lg px-3 py-2.5">
               <div className="flex items-center gap-3">

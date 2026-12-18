@@ -3115,6 +3115,33 @@ export class WaClient {
     return res
   }
 
+  /** Change the group profile picture (admin or allowed by group info-edit settings). */
+  async updateGroupAvatar(jid: string, blob: Blob): Promise<void> {
+    const sock = this.requireSock()
+    const buffer = await this.prepareAvatarBlob(blob)
+    await sock.updateProfilePicture(jid, buffer)
+    await new Promise((r) => setTimeout(r, 700))
+    try {
+      await this.refreshAvatar(jid, true)
+    } catch {
+      // ignore
+    }
+    await this.refreshGroup(jid).catch(() => {})
+  }
+
+  /** Remove the group profile picture. */
+  async removeGroupAvatar(jid: string): Promise<void> {
+    const sock = this.requireSock()
+    await sock.removeProfilePicture(jid)
+    await new Promise((r) => setTimeout(r, 400))
+    await this.db.updateChat(jid, { avatar: null, avatarFetchedAt: Date.now() }).catch(() => {})
+    try {
+      await this.refreshAvatar(jid, true)
+    } catch {
+      // ignore
+    }
+  }
+
   async updateGroupSettings(
     jid: string,
     patch: { subject?: string; description?: string; announce?: boolean; locked?: boolean; approval?: boolean; ephemeral?: number | null; memberAddMode?: boolean },

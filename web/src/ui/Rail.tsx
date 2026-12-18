@@ -109,6 +109,7 @@ export function AccountRail() {
         </div>
         <button
           type="button"
+          data-tour="add-account"
           onClick={() => setModal({ type: 'addAccount' })}
           title="添加 WhatsApp 账号（扫码配对）"
           aria-label="添加账号"
@@ -121,7 +122,7 @@ export function AccountRail() {
       <div className="mx-3 mb-1 h-px shrink-0 bg-[var(--border-color)]" />
 
       {/* Account list with avatar + nickname (remark) */}
-      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-2 py-1.5" onScroll={() => setHover(null)}>
+      <div data-tour="account-list" className="scroll-thin min-h-0 flex-1 overflow-y-auto px-2 py-1.5" onScroll={() => setHover(null)}>
         {accountsList.length === 0 && (
           <div className="mt-6 flex flex-col items-center gap-2 px-3 text-center text-[var(--text-muted)]">
             <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--bg-hover)]">
@@ -147,6 +148,7 @@ export function AccountRail() {
               >
                 <button
                   type="button"
+                  data-tour="account-item"
                   onClick={() => onAccountClick(a)}
                   title={title}
                   aria-label={title}

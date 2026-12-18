@@ -222,6 +222,7 @@ export function AccountsListColumn() {
             </button>
             <button
               type="button"
+              data-tour="add-account"
               onClick={openAdd}
               title="添加账号"
               aria-label="添加账号"
@@ -506,7 +507,7 @@ function AccountDetail({
 
         <div className="space-y-2.5 px-6 py-5 text-[13px]">
           <InfoRow label="昵称" value={a.name || '未设置'} />
-          <div className="flex items-start justify-between gap-4">
+          <div data-tour="account-remark" className="flex items-start justify-between gap-4">
             <span className="shrink-0 text-[var(--text-secondary)]">备注</span>
             <span className="flex min-w-0 items-center justify-end gap-2">
               <span className={cn('min-w-0 break-all text-right', a.remark ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]')}>{a.remark || '未设置'}</span>
@@ -552,7 +553,7 @@ function AccountDetail({
           <button type="button" onClick={onExport} className="inline-flex items-center gap-2 rounded-full border border-[var(--border-strong)] px-4 py-2.5 text-[13.5px] hover:bg-[var(--bg-hover)]">
             <Download size={15} /> 导出账号
           </button>
-          <button type="button" onClick={onRemove} className="inline-flex items-center gap-2 rounded-full border border-[var(--border-strong)] px-4 py-2.5 text-[13.5px] text-[var(--danger)] hover:bg-[var(--bg-hover)]">
+          <button type="button" data-tour="account-delete" onClick={onRemove} className="inline-flex items-center gap-2 rounded-full border border-[var(--border-strong)] px-4 py-2.5 text-[13.5px] text-[var(--danger)] hover:bg-[var(--bg-hover)]">
             <Trash2 size={15} /> 删除账号
           </button>
         </div>
