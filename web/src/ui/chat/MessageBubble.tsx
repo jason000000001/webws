@@ -38,6 +38,7 @@ import {
 import { useUi } from '../../state/store'
 import { db, contactDisplayName } from '../../protocol/db'
 import { wa } from '../../protocol/client'
+import { isGroupAdmin } from '../../protocol/groupPermissions'
 import { addStickerFromBlob } from '../../state/stickers'
 import { translateLangLabel } from '../../state/translate'
 import { formatBytes } from '../../protocol/media'
@@ -976,6 +977,9 @@ export function MessageBubble({ msg, chat, isGroup, flash, selectionMode, select
   const content = msg.content
   const isSticker = content.type === 'sticker' && !content.text
   const fromMe = msg.fromMe
+  const groupMeta = isGroup ? db.getGroup(chat.jid) : undefined
+  // WhatsApp group admins/owner may delete other members' messages for everyone.
+  const canDeleteOthers = isGroup && !fromMe && isGroupAdmin(groupMeta, me)
   const sender = senderLabel(msg, isGroup)
   const senderColor = nameColor(msg.participant || msg.fromJid || sender)
   const senderJid = jidNormalize(msg.participant || (isGroup && !fromMe ? msg.fromJid : '') || '')
@@ -1025,8 +1029,9 @@ export function MessageBubble({ msg, chat, isGroup, flash, selectionMode, select
 
   const doDelete = async () => {
     try {
-      if (fromMe) {
-        if (!confirm('为所有人删除这条消息？')) return
+      if (fromMe || canDeleteOthers) {
+        const prompt = fromMe ? '为所有人删除这条消息？' : '作为群管理员，为所有人删除这条消息？'
+        if (!confirm(prompt)) return
         await wa.deleteMessage(msg.chatJid, msg.msgId, 'everyone')
       } else {
         if (!confirm('为你自己删除这条消息？')) return
@@ -1142,7 +1147,12 @@ export function MessageBubble({ msg, chat, isGroup, flash, selectionMode, select
       : []),
     ...(content.type === 'sticker' ? [{ label: '保存到贴纸', icon: <Sticker size={16} />, onClick: () => void saveSticker() }] : []),
     { divider: true },
-    { label: fromMe ? '删除消息' : '删除（仅为我）', icon: <Trash2 size={16} />, danger: true, onClick: () => void doDelete() },
+    {
+      label: fromMe ? '删除消息' : canDeleteOthers ? '删除消息（所有人）' : '删除（仅为我）',
+      icon: <Trash2 size={16} />,
+      danger: true,
+      onClick: () => void doDelete(),
+    },
   ]
 
   const openMenuAt = (e: React.MouseEvent) => {

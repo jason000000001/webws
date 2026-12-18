@@ -26,7 +26,7 @@ import {
 import { useActiveChat, useUi } from '../../state/store'
 import { db, contactDisplayName, chatDisplayName } from '../../protocol/db'
 import { wa } from '../../protocol/client'
-import { getGroupSendRestriction } from '../../protocol/groupPermissions'
+import { getGroupSendRestriction, isGroupAdmin } from '../../protocol/groupPermissions'
 import { formatPhone, jidIsGroup, jidUser, previewText } from '../../protocol/normalize'
 import type { ChatDTO, MessageDTO } from '../../protocol/types'
 import { Avatar, IconBtn, Spinner, cn, formatDayLabel, formatLastSeen, sameDay } from '../common'
@@ -329,17 +329,20 @@ export function ChatView() {
 
   const deleteSelected = async () => {
     if (!selectedMsgs.length) return
-    const hasOwn = selectedMsgs.some((m) => m.fromMe)
+    const canDeleteOthers = isGroup && isGroupAdmin(group, me)
+    const hasEveryone = selectedMsgs.some((m) => !m.revoked && (m.fromMe || canDeleteOthers))
     const ok = confirm(
-      hasOwn
-        ? `删除选中的 ${selectedMsgs.length} 条消息？\n你发送的消息将为所有人删除，其他人的消息仅为你自己删除。`
+      hasEveryone
+        ? canDeleteOthers && selectedMsgs.some((m) => !m.fromMe)
+          ? `删除选中的 ${selectedMsgs.length} 条消息？\n你发送的和群成员发送的消息都将为所有人删除。`
+          : `删除选中的 ${selectedMsgs.length} 条消息？\n你发送的消息将为所有人删除，其他人的消息仅为你自己删除。`
         : `删除选中的 ${selectedMsgs.length} 条消息（仅为你自己）？`,
     )
     if (!ok) return
     try {
       for (const m of selectedMsgs) {
         if (m.revoked) continue
-        await wa.deleteMessage(m.chatJid, m.msgId, m.fromMe ? 'everyone' : 'me')
+        await wa.deleteMessage(m.chatJid, m.msgId, m.fromMe || canDeleteOthers ? 'everyone' : 'me')
       }
       exitSelect()
     } catch (err: any) {
