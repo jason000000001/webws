@@ -9,7 +9,6 @@ import {
   Loader2,
   Lock,
   MessageCircle,
-  Server,
   ShieldCheck,
   Sparkles,
   User,
@@ -17,10 +16,8 @@ import {
   Zap,
 } from 'lucide-react'
 import {
-  getApiBase,
   getLastLoginAccount,
   loginWithAccount,
-  setApiBase,
   setLastLoginAccount,
   type BackendUser,
 } from '../state/backend'
@@ -48,8 +45,6 @@ export function LoginPage({
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(initialError || '')
   const [shake, setShake] = useState(0)
-  const [serverOpen, setServerOpen] = useState(false)
-  const [apiInput, setApiInput] = useState(getApiBase())
   const pwdRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -74,7 +69,6 @@ export function LoginPage({
     setError('')
     setLoading(true)
     try {
-      setApiBase(apiInput)
       setLastLoginAccount(remember ? acc : '')
       const { user } = await loginWithAccount(acc, password)
       onSuccess(user)
@@ -242,7 +236,7 @@ export function LoginPage({
                 </label>
               </div>
 
-              <div className="mt-4 flex items-center justify-between gap-3 text-[12.5px]">
+              <div className="mt-4 flex items-center gap-3 text-[12.5px]">
                 <label className="flex cursor-pointer select-none items-center gap-2 text-white/55 hover:text-white/75">
                   <input
                     type="checkbox"
@@ -252,36 +246,7 @@ export function LoginPage({
                   />
                   记住账号
                 </label>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!serverOpen) setApiInput(getApiBase())
-                    setServerOpen((v) => !v)
-                  }}
-                  className="inline-flex items-center gap-1.5 text-white/45 transition hover:text-[#7ef0b4]"
-                >
-                  <Server size={13} /> 服务器设置
-                </button>
               </div>
-
-              {serverOpen && (
-                <div className="mt-3 rounded-xl border border-white/10 bg-white/[0.04] p-3">
-                  <div className="mb-1.5 flex items-center justify-between text-[11.5px] text-white/50">
-                    <span>后端服务地址</span>
-                    <span className="text-white/30">留空使用当前站点代理</span>
-                  </div>
-                  <input
-                    value={apiInput}
-                    onChange={(e) => setApiInput(e.target.value)}
-                    placeholder="例如 http://127.0.0.1:49593"
-                    spellCheck={false}
-                    className="login-field h-10 w-full rounded-lg px-3 text-[12.5px] text-white outline-none placeholder:text-white/25"
-                  />
-                  <div className="mt-1.5 text-[11px] leading-relaxed text-white/35">
-                    同源部署可由服务器反向代理到后端；跨域部署请填写后端完整地址（需开启 CORS）。
-                  </div>
-                </div>
-              )}
 
               <button
                 type="submit"
@@ -302,7 +267,7 @@ export function LoginPage({
 
               <div className="mt-5 flex items-center justify-center gap-1.5 text-[11.5px] text-white/35">
                 <ShieldCheck size={12} className="text-[#5ee89b]/70" />
-                密码经 SM2 加密传输 · 登录凭证仅保存在本机
+                登录凭证仅保存在本机
               </div>
             </div>
           </form>
