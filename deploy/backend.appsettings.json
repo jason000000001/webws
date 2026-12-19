@@ -16,7 +16,11 @@
     "UserName": "MjpyYWJiaXRtcS1zZy1ubnU0amFzdHUwMTpMVEFJNXRGTXpzVWQ3dzluaEdTUHhIZFA=",
     "Password": "RUY2NDhFRkE2QjVDQUY2MkJEMDE2MzY1MzU1OTI3OTY5RDdBQkJBODoxNzk3MTY5NjQyMzU3",
     "FanEventQueue": "dhk_msg_service_call_Development",
-    "FanEventService": "Dhk_Sis"
+    "FanEventService": "Dhk_Sis",
+    "AccountPoolQueue": "dhk_deviceinfo_Development",
+    "AccountPoolService": "dhk_rpc",
+    "AccountPoolSyncEventType": 3,
+    "SystemAccountStatusEventType": 4
   },
   "ContactStore": {
     "ConnectionString": "Host=127.0.0.1;Port=5432;Database=message_client;Username=webws;Password=webws_pg_2026"
