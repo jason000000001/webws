@@ -589,6 +589,9 @@ export interface BackendDeviceRecord {
   Auth: Record<string, string>
   Me: any
   Chats: any[]
+  Contacts: any[]
+  Groups: any[]
+  Messages: any[]
 }
 
 function normalizeBackendDevice(raw: any): BackendDeviceRecord {
@@ -615,6 +618,9 @@ function normalizeBackendDevice(raw: any): BackendDeviceRecord {
     Auth: auth,
     Me: pick(raw, 'me') ?? null,
     Chats: Array.isArray(pick(raw, 'chats')) ? pick(raw, 'chats') : [],
+    Contacts: Array.isArray(pick(raw, 'contacts')) ? pick(raw, 'contacts') : [],
+    Groups: Array.isArray(pick(raw, 'groups')) ? pick(raw, 'groups') : [],
+    Messages: Array.isArray(pick(raw, 'messages')) ? pick(raw, 'messages') : [],
   }
 }
 
@@ -650,6 +656,9 @@ export async function saveBackendDevice(record: BackendDeviceRecord): Promise<vo
       Auth: record.Auth || {},
       Me: record.Me ?? null,
       Chats: Array.isArray(record.Chats) ? record.Chats : [],
+      Contacts: Array.isArray(record.Contacts) ? record.Contacts : [],
+      Groups: Array.isArray(record.Groups) ? record.Groups : [],
+      Messages: Array.isArray(record.Messages) ? record.Messages : [],
     },
     suppressAuthEvent: true,
   })

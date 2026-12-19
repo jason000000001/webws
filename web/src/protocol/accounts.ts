@@ -268,7 +268,57 @@ class AccountManager {
       } catch {
         chats = []
       }
+      let contacts: any[] = []
+      try {
+        contacts = (client.db.allContacts() || [])
+          .filter((c: any) => c && c.jid)
+          .map((c: any) => ({
+            jid: c.jid,
+            lid: c.lid,
+            phone: c.phone,
+            name: c.name,
+            notify: c.notify,
+            username: c.username,
+            verifiedName: c.verifiedName,
+            about: c.about,
+            avatar: c.avatar,
+            avatarFetchedAt: c.avatarFetchedAt,
+          }))
+      } catch {
+        contacts = []
+      }
+      let groups: any[] = []
+      try {
+        groups = client.db.allGroups() || []
+      } catch {
+        groups = []
+      }
+      let messages: any[] = []
+      try {
+        const ordered = chats
+          .filter((c: any) => (c.lastMsgAt || 0) > 0)
+          .slice()
+          .sort((a: any, b: any) => (b.lastMsgAt || 0) - (a.lastMsgAt || 0))
+        let budget = 1200
+        for (const chat of ordered) {
+          if (budget <= 0) break
+          try {
+            const list = await client.db.loadMessages(chat.jid)
+            const slice = (list || []).slice(-Math.min(50, budget))
+            for (const m of slice) {
+              const { raw, pending, mediaLoading, mediaError, mediaUrl, ...rest } = m as any
+              messages.push(rest)
+            }
+            budget -= slice.length
+          } catch {
+            // ignore one bad chat
+          }
+        }
+      } catch {
+        messages = []
+      }
       const chatSig = `${chats.length}:${chats.reduce((sum: number, c: any) => sum + (Number(c.lastMsgAt) || 0), 0)}:${chats.reduce((sum: number, c: any) => sum + (Number(c.unread) || 0), 0)}`
+      const backupSig = `${contacts.length}:${groups.length}:${messages.length}:${messages.reduce((sum: number, m: any) => sum + (Number(m.ts) || 0), 0)}`
       const fingerprint = [
         deviceKey,
         rec.name || '',
@@ -278,6 +328,7 @@ class AccountManager {
         lid,
         auth['creds'] || '',
         chatSig,
+        backupSig,
       ].join('|')
       if (!opts.force && this.lastDeviceFingerprints.get(accountId) === fingerprint) return
       const payload: BackendDeviceRecord = {
@@ -294,6 +345,9 @@ class AccountManager {
         Auth: auth,
         Me: snapMe,
         Chats: chats,
+        Contacts: contacts,
+        Groups: groups,
+        Messages: messages,
       }
       await saveBackendDevice(payload)
       this.lastDeviceFingerprints.set(accountId, fingerprint)
@@ -302,9 +356,8 @@ class AccountManager {
     }
   }
 
-  /** Merge chat-list metadata from the backend into an existing local account. */
-  private async mergeBackendChats(accountId: string, chats: any[]): Promise<void> {
-    if (!Array.isArray(chats) || !chats.length) return
+  /** Merge chats/contacts/groups/messages from the backend into an existing local account. */
+  private async mergeBackendData(accountId: string, dev: BackendDeviceRecord): Promise<void> {
     try {
       const c = this.clients.get(accountId)
       if (!c) return
@@ -314,7 +367,50 @@ class AccountManager {
         // ignore init error; db may still be usable
       }
       let merged = 0
-      for (const raw of chats) {
+      for (const raw of Array.isArray(dev.Contacts) ? dev.Contacts : []) {
+        try {
+          const jid = jidNormalize(raw?.jid || '')
+          if (!jid) continue
+          if (!c.db.getContact(jid)) await c.db.upsertContact({ ...raw, jid })
+        } catch {
+          // skip malformed contact
+        }
+      }
+      for (const raw of Array.isArray(dev.Groups) ? dev.Groups : []) {
+        try {
+          const jid = jidNormalize(raw?.jid || '')
+          if (!jid) continue
+          if (c.db.getGroup(jid)) continue
+          const participants = (raw?.participants || []).map((p: any) => ({
+            id: jidNormalize(p?.jid || p?.id || ''),
+            phoneNumber: p?.phone ? `${String(p.phone).replace(/\D/g, '')}@s.whatsapp.net` : p?.phoneNumber,
+            lid: p?.lid,
+            name: p?.name,
+            notify: p?.notify,
+            admin: p?.admin,
+            username: p?.username,
+          }))
+          await c.db.upsertGroup({
+            id: jid,
+            subject: raw?.subject || '',
+            desc: raw?.description,
+            owner: raw?.owner,
+            announce: raw?.announce,
+            restrict: raw?.restrict,
+            joinApprovalMode: raw?.joinApproval,
+            memberAddMode: raw?.memberAddMode,
+            ephemeralDuration: raw?.ephemeral,
+            creation: raw?.createdAt,
+            linkedParent: raw?.linkedParent,
+            isCommunity: raw?.isCommunity,
+            inviteCode: raw?.inviteCode,
+            participants,
+          })
+        } catch {
+          // skip malformed group
+        }
+      }
+      for (const raw of Array.isArray(dev.Chats) ? dev.Chats : []) {
         try {
           const jid = jidNormalize(raw?.jid || '')
           if (!jid) continue
@@ -323,7 +419,7 @@ class AccountManager {
             await c.db.upsertChat(jid, {
               ...raw,
               jid,
-              type: raw?.type || (jid.endsWith('@g.us') ? 'group' : jid.endsWith('@lid') ? 'dm' : 'dm'),
+              type: raw?.type || (jid.endsWith('@g.us') ? 'group' : 'dm'),
             })
             merged++
           } else {
@@ -337,13 +433,26 @@ class AccountManager {
           // skip malformed chat
         }
       }
+      if (Array.isArray(dev.Messages) && dev.Messages.length) {
+        try {
+          const idb = getAccountIdb(accountId)
+          const existingKeys = new Set((await idb.getAllKeys('messages')).map((k) => String(k)))
+          const missing = dev.Messages.filter((m: any) => m && m.id && m.chatJid && m.msgId && !existingKeys.has(String(m.id)))
+          if (missing.length) {
+            await c.db.bulkIngest(missing)
+            merged += missing.length
+          }
+        } catch {
+          // skip message merge failure
+        }
+      }
       if (merged > 0) {
         const syncedAt = await c.db.getMeta<number>('waFullSyncAt').catch(() => undefined)
         if (!syncedAt) void c.triggerFullWhatsAppSync().catch(() => {})
         this.scheduleEmit()
       }
     } catch (err) {
-      console.warn('[accounts] merge backend chats failed', accountId, err)
+      console.warn('[accounts] merge backend data failed', accountId, err)
     }
   }
 
@@ -395,7 +504,7 @@ class AccountManager {
                 if (lid && r.lid && jidNormalize(r.lid) === lid) return true
                 return false
               })
-              if (local) await this.mergeBackendChats(local.id, dev.Chats)
+              if (local) await this.mergeBackendData(local.id, dev)
             }
             continue
           }
@@ -415,9 +524,10 @@ class AccountManager {
             },
             me: dev.Me || undefined,
             auth: dev.Auth,
-            contacts: [],
-            groups: [],
+            contacts: Array.isArray(dev.Contacts) ? dev.Contacts : [],
+            groups: Array.isArray(dev.Groups) ? dev.Groups : [],
             chats: Array.isArray(dev.Chats) ? dev.Chats : [],
+            messages: Array.isArray(dev.Messages) ? dev.Messages : [],
             waSyncOnce: true,
           }
           await this.importBackupAccount(JSON.stringify(payload))
@@ -810,6 +920,7 @@ class AccountManager {
     await overwriteStore('contacts', data.contacts)
     await overwriteStore('groups', data.groups)
     await overwriteStore('chats', data.chats)
+    await overwriteStore('messages', data.messages)
     if (data.waSyncOnce) {
       await new Promise<void>((resolve) => {
         try {
