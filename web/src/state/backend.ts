@@ -70,10 +70,10 @@ export function apiUrl(path: string): string {
   return `${base}${p}`
 }
 
-/** 主后端（MD.MessageService.V2）地址，后端代理不可达时由浏览器直接回退调用其外站登录代理。 */
+/** 主后端认证服务地址，后端代理不可达时由浏览器直接回退调用。 */
 export function getMainAuthBase(): string {
   const env = String((import.meta as any).env?.VITE_MAIN_AUTH_BASE || '').trim()
-  return normalizeApiBase(env || 'http://47.242.91.125:8099')
+  return normalizeApiBase(env || 'http://47.83.136.120:32000')
 }
 
 function isBackendUnreachable(err: any): boolean {
@@ -289,7 +289,7 @@ export async function fetchAuthUser(accountHint?: string, suppressAuthEvent = fa
   let raw: any
   if (isDirectAuth()) {
     try {
-      raw = await mainAuthRequest('/Api/ExternalAuthProxy/UserInfo', { suppressAuthEvent })
+      raw = await mainAuthRequest('/api/externalSysAuth/userInfo', { suppressAuthEvent })
     } catch (err) {
       if (!isBackendUnreachable(err)) throw err
       raw = await apiRequest('/api/auth/userInfo', { suppressAuthEvent })
@@ -299,7 +299,7 @@ export async function fetchAuthUser(accountHint?: string, suppressAuthEvent = fa
       raw = await apiRequest('/api/auth/userInfo', { suppressAuthEvent })
     } catch (err) {
       if (!isBackendUnreachable(err)) throw err
-      raw = await mainAuthRequest('/Api/ExternalAuthProxy/UserInfo', { suppressAuthEvent })
+      raw = await mainAuthRequest('/api/externalSysAuth/userInfo', { suppressAuthEvent })
     }
   }
   const user = normalizeUserInfo(raw, accountHint || getCachedAuthUser()?.account)
@@ -355,7 +355,7 @@ export async function loginWithAccount(account: string, password: string): Promi
   } catch (err) {
     if (!isBackendUnreachable(err)) throw err
     try {
-      login = await doLogin(`${getMainAuthBase()}/Api/ExternalAuthProxy/Login`)
+      login = await doLogin(`${getMainAuthBase()}/api/externalSysAuth/login`)
       usedDirect = true
     } catch (err2: any) {
       if (err2 instanceof ApiError && (err2.status === 0 || err2.message.includes('Failed to fetch'))) {
@@ -372,7 +372,7 @@ export async function loginWithAccount(account: string, password: string): Promi
   // Fetch detailed profile (best effort; token is already valid for backend APIs).
   try {
     const info = usedDirect
-      ? normalizeUserInfo(await mainAuthRequest('/Api/ExternalAuthProxy/UserInfo'), acc)
+      ? normalizeUserInfo(await mainAuthRequest('/api/externalSysAuth/userInfo'), acc)
       : await fetchAuthUser(acc)
     if (info && (info.userId || info.userName)) user = info
     cacheAuthUser(user)
@@ -391,7 +391,7 @@ export async function logoutBackend(): Promise<void> {
         await apiRequest('/api/auth/logout', { method: 'POST', suppressAuthEvent: true })
       } catch (err) {
         if (!isBackendUnreachable(err)) throw err
-        await mainAuthRequest('/Api/ExternalAuthProxy/Logout', { method: 'POST', suppressAuthEvent: true })
+        await mainAuthRequest('/api/externalSysAuth/logout', { method: 'POST', suppressAuthEvent: true })
       }
     }
   } catch (err) {
