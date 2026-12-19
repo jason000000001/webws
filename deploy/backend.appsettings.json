@@ -1,0 +1,31 @@
+{
+  "MainBackend": {
+    "BaseUrl": "http://47.242.91.125:31000",
+    "AuthorizationValidatePath": "/api/externalSysAuth/userInfo",
+    "LoginPath": "/api/externalSysAuth/login",
+    "RefreshTokenPath": "/api/externalSysAuth/refreshToken",
+    "LogoutPath": "/api/externalSysAuth/logout",
+    "ActiveFanPath": "/api/WhatsAppApi/AddFriend"
+  },
+  "Sm2": {
+    "PublicKey": "04296E046812EDE8F2D4BBEE8D34F53641C2B10D5EE1576E5B21AFB4F4F4108B65E5D2303320D006B63501308532E6C0D1435262C655A754E4AB98BAE9EE49CA99"
+  },
+  "RabbitMQ": {
+    "HostName": "rabbitmq-sg-nnu4jaunc02.cn-hongkong.amqp-7.net.mq.amqp.aliyuncs.com",
+    "Port": 5672,
+    "UserName": "MjpyYWJiaXRtcS1zZy1ubnU0amF1bmMwMjpMVEFJNXQ1cTdTeDNGb0h3RTdHbTlyZXY=",
+    "Password": "N0Y4MzlENzk3QjlEMjQwMjRFMTM4NUMyRTFBMTg5RTU3N0QwMkFBNjoxNzYzNzkxMTM0NTE1",
+    "FanEventQueue": "dhk_msg_service_call_Development",
+    "FanEventService": "Dhk_Sis"
+  },
+  "ContactStore": {
+    "ConnectionString": "Host=127.0.0.1;Port=5432;Database=message_client;Username=webws;Password=webws_pg_2026"
+  },
+  "Logging": {
+    "LogLevel": {
+      "Default": "Information",
+      "Microsoft.AspNetCore": "Warning"
+    }
+  },
+  "AllowedHosts": "*"
+}

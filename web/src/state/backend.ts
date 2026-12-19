@@ -10,6 +10,7 @@ const TOKEN_KEY = 'webws:authToken'
 const REFRESH_KEY = 'webws:authRefresh'
 const USER_KEY = 'webws:authUser'
 const REMEMBER_ACCOUNT_KEY = 'webws:auth:lastAccount'
+const AUTH_DIRECT_KEY = 'webws:authDirect'
 
 export const DEFAULT_SM2_PUBLIC_KEY =
   '04296E046812EDE8F2D4BBEE8D34F53641C2B10D5EE1576E5B21AFB4F4F4108B65E5D2303320D006B63501308532E6C0D1435262C655A754E4AB98BAE9EE49CA99'
@@ -69,6 +70,44 @@ export function apiUrl(path: string): string {
   return `${base}${p}`
 }
 
+/** 主后端（MD.MessageService.V2）地址，后端代理不可达时由浏览器直接回退调用其外站登录代理。 */
+export function getMainAuthBase(): string {
+  const env = String((import.meta as any).env?.VITE_MAIN_AUTH_BASE || '').trim()
+  return normalizeApiBase(env || 'http://47.242.91.125:8099')
+}
+
+function isBackendUnreachable(err: any): boolean {
+  return err instanceof ApiError && (err.status === 0 || err.status === 500 || err.status === 502 || err.status === 503 || err.status === 504)
+}
+
+async function mainAuthRequest<T = any>(path: string, options: ApiRequestOptions = {}): Promise<T> {
+  const method = options.method || 'GET'
+  const headers: Record<string, string> = { ...(options.headers || {}) }
+  const token = getAuthToken()
+  if (options.auth !== false && token) headers.Authorization = `Bearer ${token}`
+  let bodyInit: any = options.body
+  if (bodyInit !== undefined && bodyInit !== null && typeof bodyInit !== 'string') {
+    if (!headers['Content-Type']) headers['Content-Type'] = 'application/json'
+    bodyInit = JSON.stringify(bodyInit)
+  }
+  let res: Response
+  try {
+    res = await fetch(`${getMainAuthBase()}${path}`, { method, headers, body: bodyInit })
+  } catch (err: any) {
+    throw new ApiError(0, `无法连接主后端：${err?.message || err}`, null)
+  }
+  const text = await res.text().catch(() => '')
+  let data: any = null
+  if (text) {
+    try { data = JSON.parse(text) } catch { data = text }
+  }
+  if (!res.ok) {
+    if (res.status === 401 && options.auth !== false && !options.suppressAuthEvent) emitAuthExpired()
+    throw new ApiError(res.status, errorMessageFrom(data, res.status), data)
+  }
+  return data as T
+}
+
 export function getAuthToken(): string {
   return safeStorageGet(TOKEN_KEY)
 }
@@ -86,6 +125,11 @@ export function clearAuthStorage() {
   safeStorageSet(TOKEN_KEY, '')
   safeStorageSet(REFRESH_KEY, '')
   safeStorageSet(USER_KEY, '')
+  safeStorageSet(AUTH_DIRECT_KEY, '')
+}
+
+function isDirectAuth(): boolean {
+  return safeStorageGet(AUTH_DIRECT_KEY) === '1'
 }
 
 export function getLastLoginAccount(): string {
@@ -242,7 +286,22 @@ function findTokenInBody(body: any): { accessToken?: string; refreshToken?: stri
 export async function fetchAuthUser(accountHint?: string, suppressAuthEvent = false): Promise<BackendUser | null> {
   const token = getAuthToken()
   if (!token) return null
-  const raw = await apiRequest('/api/auth/userInfo', { suppressAuthEvent })
+  let raw: any
+  if (isDirectAuth()) {
+    try {
+      raw = await mainAuthRequest('/Api/ExternalAuthProxy/UserInfo', { suppressAuthEvent })
+    } catch (err) {
+      if (!isBackendUnreachable(err)) throw err
+      raw = await apiRequest('/api/auth/userInfo', { suppressAuthEvent })
+    }
+  } else {
+    try {
+      raw = await apiRequest('/api/auth/userInfo', { suppressAuthEvent })
+    } catch (err) {
+      if (!isBackendUnreachable(err)) throw err
+      raw = await mainAuthRequest('/Api/ExternalAuthProxy/UserInfo', { suppressAuthEvent })
+    }
+  }
   const user = normalizeUserInfo(raw, accountHint || getCachedAuthUser()?.account)
   cacheAuthUser(user)
   return user
@@ -256,44 +315,67 @@ export async function loginWithAccount(account: string, password: string): Promi
   if (!pwd) throw new Error('请输入密码')
   const publicKey = await fetchPublicKey()
   const encPwd = encryptPassword(pwd, publicKey)
-  let res: Response
-  try {
-    res = await fetch(apiUrl('/api/auth/login'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ account: acc, password: encPwd, loginMode: 1 }),
-    })
-  } catch (err: any) {
-    throw new ApiError(0, `无法连接服务器：${err?.message || err}`, null)
+  let res: Response | null = null
+  const requestBody = JSON.stringify({ account: acc, password: encPwd, loginMode: 1 })
+  const parseLogin = (resp: Response, respBody: any) => {
+    if (!resp.ok) throw new ApiError(resp.status, errorMessageFrom(respBody, resp.status), respBody)
+    const code = pick(respBody, 'code')
+    if (code !== undefined && code !== null && code !== 0 && code !== 200) {
+      throw new ApiError(resp.status, errorMessageFrom(respBody, resp.status), respBody)
+    }
+    const bodyTokens = findTokenInBody(respBody)
+    const accessToken =
+      resp.headers.get('access-token') || resp.headers.get('Access-Token') || bodyTokens.accessToken || ''
+    const refreshToken =
+      resp.headers.get('x-access-token') || resp.headers.get('X-Access-Token') || bodyTokens.refreshToken || ''
+    if (!accessToken) throw new ApiError(resp.status, '登录成功，但服务器未返回访问令牌（access-token）', respBody)
+    return { accessToken, refreshToken, body: respBody }
   }
-  const text = await res.text().catch(() => '')
-  let body: any = null
-  if (text) {
+  const doLogin = async (url: string) => {
     try {
-      body = JSON.parse(text)
-    } catch {
-      body = text
+      res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: requestBody })
+    } catch (err: any) {
+      throw new ApiError(0, `无法连接服务器：${err?.message || err}`, null)
+    }
+    const text = await res.text().catch(() => '')
+    let body: any = null
+    if (text) {
+      try {
+        body = JSON.parse(text)
+      } catch {
+        body = text
+      }
+    }
+    return parseLogin(res, body)
+  }
+  let login: { accessToken: string; refreshToken: string; body: any }
+  let usedDirect = false
+  try {
+    login = await doLogin(apiUrl('/api/auth/login'))
+  } catch (err) {
+    if (!isBackendUnreachable(err)) throw err
+    try {
+      login = await doLogin(`${getMainAuthBase()}/Api/ExternalAuthProxy/Login`)
+      usedDirect = true
+    } catch (err2: any) {
+      if (err2 instanceof ApiError && (err2.status === 0 || err2.message.includes('Failed to fetch'))) {
+        throw new ApiError(502, '主后端登录服务暂不可达，请稍后重试', null)
+      }
+      throw err2
     }
   }
-  if (!res.ok) {
-    throw new ApiError(res.status, errorMessageFrom(body, res.status), body)
-  }
-  const code = pick(body, 'code')
-  if (code !== undefined && code !== null && code !== 0 && code !== 200) {
-    throw new ApiError(res.status, errorMessageFrom(body, res.status), body)
-  }
-  const bodyTokens = findTokenInBody(body)
-  const accessToken = res.headers.get('access-token') || bodyTokens.accessToken || ''
-  const refreshToken = res.headers.get('x-access-token') || bodyTokens.refreshToken || ''
-  if (!accessToken) throw new ApiError(res.status, '登录成功，但服务器未返回访问令牌（access-token）', body)
+  const { accessToken, refreshToken, body } = login
   setAuthTokens(accessToken, refreshToken)
+  safeStorageSet(AUTH_DIRECT_KEY, usedDirect ? '1' : '')
   setLastLoginAccount(acc)
   let user: BackendUser | null = normalizeUserInfo(body, acc)
   // Fetch detailed profile (best effort; token is already valid for backend APIs).
   try {
-    const info = await fetchAuthUser(acc)
+    const info = usedDirect
+      ? normalizeUserInfo(await mainAuthRequest('/Api/ExternalAuthProxy/UserInfo'), acc)
+      : await fetchAuthUser(acc)
     if (info && (info.userId || info.userName)) user = info
-    else if (user) cacheAuthUser(user)
+    cacheAuthUser(user)
   } catch (err) {
     console.warn('[auth] userInfo fetch failed after login', err)
     cacheAuthUser(user)
@@ -305,7 +387,12 @@ export async function logoutBackend(): Promise<void> {
   const token = getAuthToken()
   try {
     if (token) {
-      await apiRequest('/api/auth/logout', { method: 'POST', suppressAuthEvent: true })
+      try {
+        await apiRequest('/api/auth/logout', { method: 'POST', suppressAuthEvent: true })
+      } catch (err) {
+        if (!isBackendUnreachable(err)) throw err
+        await mainAuthRequest('/Api/ExternalAuthProxy/Logout', { method: 'POST', suppressAuthEvent: true })
+      }
     }
   } catch (err) {
     console.warn('[auth] backend logout failed', err)
