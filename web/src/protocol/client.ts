@@ -1159,6 +1159,129 @@ export class WaClient {
       console.warn('[client] groupFetchAllParticipating failed', err)
       void this.refreshAvatars()
     }
+    // Restored accounts (e.g. credentials pulled from backend in a new browser)
+    // need one explicit sync request for contacts, groups and chat history.
+    void this.postConnectSync(sock)
+  }
+
+  private async postConnectSync(sock: any) {
+    try {
+      const pending = await this.db.getMeta<boolean>('waFullSyncPending')
+      if (pending) {
+        await new Promise((r) => setTimeout(r, 1800))
+        if (this.sock === sock) await this.performFullWhatsAppSync(sock)
+        return
+      }
+      const checked = await this.db.getMeta<boolean>('waAutoSyncChecked')
+      if (checked) return
+      await new Promise((r) => setTimeout(r, 12000))
+      if (this.sock !== sock) return
+      if (this.db.allChats().length > 0) {
+        await this.db.setMeta('waAutoSyncChecked', true)
+        return
+      }
+      await this.performFullWhatsAppSync(sock)
+    } catch (err) {
+      console.warn('[client] postConnectSync failed', err)
+    }
+  }
+
+  /**
+   * Ask WhatsApp once for a fresh snapshot of contacts/app state and groups,
+   * then pull recent on-demand history for known chats/contacts/groups.
+   */
+  private async performFullWhatsAppSync(sock: any) {
+    try {
+      console.log('[client] requesting full WhatsApp sync', this.accountId)
+      // 1) Force a fresh app-state snapshot (contacts, archive/mute/pin chat state).
+      try {
+        const keys: any = (this.auth as any)?.state?.keys
+        if (keys?.set) {
+          await keys.set({
+            'app-state-sync-version': {
+              critical_unblock_low: null,
+              critical_block: null,
+              regular: null,
+              regular_low: null,
+              regular_high: null,
+            },
+          })
+        }
+        await Promise.resolve(
+          sock.resyncAppState?.(['critical_unblock_low', 'critical_block', 'regular_low', 'regular_high', 'regular'], true),
+        )
+      } catch (err) {
+        console.warn('[client] full sync app state failed', err)
+      }
+      if (this.sock !== sock) return
+
+      // 2) All participating groups.
+      try {
+        const groups = await sock.groupFetchAllParticipating()
+        for (const g of Object.values(groups || {}) as any[]) {
+          try {
+            await this.db.upsertGroup(g)
+            const gj = jidNormalize(g?.id || g?.jid || '')
+            if (gj && !this.db.getChat(gj)) {
+              await this.db.upsertChat(gj, { type: 'group', name: g?.subject || '' })
+            }
+          } catch {
+            // ignore one bad group
+          }
+        }
+      } catch (err) {
+        console.warn('[client] full sync groups failed', err)
+      }
+      if (this.sock !== sock) return
+
+      // 3) On-demand recent history for chats, groups and saved contacts.
+      const candidates = new Set<string>()
+      const addCandidate = (jid?: string) => {
+        const j = jidNormalize(jid || '')
+        if (!j) return
+        if (j === 'status@broadcast' || j.endsWith('@broadcast') || j.endsWith('@newsletter')) return
+        candidates.add(j)
+      }
+      try {
+        const chats = this.db
+          .allChats()
+          .slice()
+          .sort((a, b) => (b.lastMsgAt || 0) - (a.lastMsgAt || 0))
+        for (const c of chats) addCandidate(c.jid)
+      } catch {
+        // ignore
+      }
+      try {
+        for (const g of this.db.allGroups()) addCandidate(g.jid)
+      } catch {
+        // ignore
+      }
+      try {
+        for (const c of this.db.allContacts()) {
+          if (String(c.jid || '').endsWith('@s.whatsapp.net')) addCandidate(c.jid)
+        }
+      } catch {
+        // ignore
+      }
+      const list = [...candidates].slice(0, 150)
+      for (const jid of list) {
+        if (this.sock !== sock) return
+        try {
+          await sock.fetchMessageHistory(50, { remoteJid: jid, fromMe: false, id: '0' }, Date.now())
+        } catch {
+          // ignore failed chat request
+        }
+        await new Promise((r) => setTimeout(r, 120))
+      }
+      await new Promise((r) => setTimeout(r, 1200))
+      await this.db.setMeta('waFullSyncPending', false)
+      await this.db.setMeta('waAutoSyncChecked', true)
+      await this.db.setMeta('waFullSyncAt', Date.now())
+      console.log('[client] full WhatsApp sync requested', this.accountId, 'chats=', list.length)
+      void this.refreshAvatars()
+    } catch (err) {
+      console.warn('[client] performFullWhatsAppSync failed', err)
+    }
   }
 
   private async afterSync() {

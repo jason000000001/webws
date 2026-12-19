@@ -243,6 +243,32 @@ class AccountManager {
       const lid = jidNormalize(rec.lid || snapMe?.lid || '')
       const deviceKey = phone || jid || lid || rec.id
       if (!deviceKey) return
+      let chats: any[] = []
+      try {
+        chats = (client.db.allChats() || [])
+          .filter((c: any) => c && c.jid && c.type !== 'status' && c.type !== 'broadcast')
+          .map((c: any) => ({
+            jid: c.jid,
+            type: c.type,
+            name: c.name,
+            phone: c.phone,
+            lastMsgAt: c.lastMsgAt,
+            lastMsgText: c.lastMsgText,
+            lastMsgFromMe: c.lastMsgFromMe,
+            lastMsgType: c.lastMsgType,
+            lastMsgSender: c.lastMsgSender,
+            unread: c.unread,
+            archived: c.archived,
+            pinned: c.pinned,
+            mutedUntil: c.mutedUntil,
+            customGroupId: c.customGroupId,
+            avatar: c.avatar,
+            avatarFetchedAt: c.avatarFetchedAt,
+          }))
+      } catch {
+        chats = []
+      }
+      const chatSig = `${chats.length}:${chats.reduce((sum: number, c: any) => sum + (Number(c.lastMsgAt) || 0), 0)}:${chats.reduce((sum: number, c: any) => sum + (Number(c.unread) || 0), 0)}`
       const fingerprint = [
         deviceKey,
         rec.name || '',
@@ -251,6 +277,7 @@ class AccountManager {
         jid,
         lid,
         auth['creds'] || '',
+        chatSig,
       ].join('|')
       if (!opts.force && this.lastDeviceFingerprints.get(accountId) === fingerprint) return
       const payload: BackendDeviceRecord = {
@@ -266,6 +293,7 @@ class AccountManager {
         LoggedOut: !!rec.loggedOut,
         Auth: auth,
         Me: snapMe,
+        Chats: chats,
       }
       await saveBackendDevice(payload)
       this.lastDeviceFingerprints.set(accountId, fingerprint)
@@ -332,7 +360,8 @@ class AccountManager {
             auth: dev.Auth,
             contacts: [],
             groups: [],
-            chats: [],
+            chats: Array.isArray(dev.Chats) ? dev.Chats : [],
+            waSyncOnce: true,
           }
           await this.importBackupAccount(JSON.stringify(payload))
         } catch (err) {
@@ -382,7 +411,7 @@ class AccountManager {
           // QR pairing, protocol import and reconnects all end up here; persist the
           // device credentials so other browsers can restore this WhatsApp login.
           if (becameConnected) this.scheduleDeviceSync(accountId, 400)
-          else this.scheduleDeviceSync(accountId, 1500)
+          else if (!snap.sync?.active) this.scheduleDeviceSync(accountId, 6000)
         })
       } else if (snap.status === 'logged_out' && rec && !rec.loggedOut) {
         void this.saveRecord({ ...rec, loggedOut: true })
@@ -724,6 +753,19 @@ class AccountManager {
     await overwriteStore('contacts', data.contacts)
     await overwriteStore('groups', data.groups)
     await overwriteStore('chats', data.chats)
+    if (data.waSyncOnce) {
+      await new Promise<void>((resolve) => {
+        try {
+          const tx = db.transaction('kv', 'readwrite')
+          tx.objectStore('kv').put(true, 'waFullSyncPending')
+          tx.oncomplete = () => resolve()
+          tx.onerror = () => resolve()
+          tx.onabort = () => resolve()
+        } catch {
+          resolve()
+        }
+      })
+    }
 
     const rawName = creds?.me?.name && creds.me.name !== '~' ? creds.me.name : undefined
     const me: MeInfo = {

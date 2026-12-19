@@ -588,6 +588,7 @@ export interface BackendDeviceRecord {
   LoggedOut: boolean
   Auth: Record<string, string>
   Me: any
+  Chats: any[]
 }
 
 function normalizeBackendDevice(raw: any): BackendDeviceRecord {
@@ -613,6 +614,7 @@ function normalizeBackendDevice(raw: any): BackendDeviceRecord {
     LoggedOut: !!pick(raw, 'loggedOut'),
     Auth: auth,
     Me: pick(raw, 'me') ?? null,
+    Chats: Array.isArray(pick(raw, 'chats')) ? pick(raw, 'chats') : [],
   }
 }
 
@@ -647,6 +649,7 @@ export async function saveBackendDevice(record: BackendDeviceRecord): Promise<vo
       LoggedOut: !!record.LoggedOut,
       Auth: record.Auth || {},
       Me: record.Me ?? null,
+      Chats: Array.isArray(record.Chats) ? record.Chats : [],
     },
     suppressAuthEvent: true,
   })
