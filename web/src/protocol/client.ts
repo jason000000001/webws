@@ -376,7 +376,32 @@ export class WaClient {
       this.reconnectTimer = null
     }
     this.endHistorySync()
-    this.destroySocket()
+    const sock = this.sock
+    this.sock = null
+    if (sock) {
+      try {
+        sock.ev?.removeAllListeners?.('connection.update')
+      } catch {
+        // ignore
+      }
+      try {
+        void sock.end?.(undefined)
+      } catch {
+        // ignore
+      }
+      // Force-close the underlying transport right away so another browser
+      // logging in does not fight over the same WhatsApp companion device.
+      try {
+        sock.ws?.close?.()
+      } catch {
+        // ignore
+      }
+      try {
+        sock.ws?.terminate?.()
+      } catch {
+        // ignore
+      }
+    }
     try {
       this.auth?.destroy()
     } catch {

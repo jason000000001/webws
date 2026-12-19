@@ -8,6 +8,7 @@ import { clearAuthStorage, getApiBase, getAuthSessionId, getAuthToken } from './
 let socket: WebSocket | null = null
 let reconnectTimer: any = null
 let pingTimer: any = null
+let pongTimer: any = null
 let stopped = true
 
 function buildWsUrl(): string {
@@ -39,6 +40,10 @@ function clearTimers() {
     clearInterval(pingTimer)
     pingTimer = null
   }
+  if (pongTimer) {
+    clearTimeout(pongTimer)
+    pongTimer = null
+  }
 }
 
 function scheduleReconnect() {
@@ -65,14 +70,28 @@ function connect() {
     if (stopped || socket !== ws) return
     pingTimer = setInterval(() => {
       try {
-        if (ws.readyState === WebSocket.OPEN) ws.send('ping')
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send('ping')
+          if (pongTimer) clearTimeout(pongTimer)
+          pongTimer = setTimeout(() => {
+            pongTimer = null
+            try {
+              ws.close()
+            } catch {
+              // ignore
+            }
+          }, 6000)
+        }
       } catch {
         // ignore
       }
-    }, 20000)
+    }, 15000)
   }
   ws.onmessage = () => {
-    // keepalive / pong
+    if (pongTimer) {
+      clearTimeout(pongTimer)
+      pongTimer = null
+    }
   }
   ws.onerror = () => {
     // onclose handles reconnect
