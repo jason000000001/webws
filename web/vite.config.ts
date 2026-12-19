@@ -289,6 +289,11 @@ export default defineConfig({
         target: process.env.WEBWS_BACKEND || 'http://127.0.0.1:49593',
         changeOrigin: true,
       },
+      '/ws': {
+        target: process.env.WEBWS_BACKEND || 'http://127.0.0.1:49593',
+        changeOrigin: true,
+        ws: true,
+      },
     },
   },
   build: {

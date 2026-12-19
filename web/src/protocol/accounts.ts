@@ -8,6 +8,7 @@ import { forgetAccountIdb, getAccountIdb, getRegistryIdb } from './idb'
 import { jidNormalize, jidUser } from './normalize'
 import { parseAppSession, buildCredsFromAppSession } from './appSession'
 import { loadBaileys } from './loader'
+import { deleteBackendDevice, fetchBackendDevices, saveBackendDevice, type BackendDeviceRecord } from '../state/backend'
 import type { ConnectionCloseInfo, ConnectionSnapshot, MeInfo, MessageDTO } from './types'
 
 export interface ImportAccountResult {
@@ -63,6 +64,10 @@ class AccountManager {
   private callListeners = new Set<(ev: { accountId: string; call: any }) => void>()
   private emitTimer: any = null
   private initialized = false
+  private deviceSyncTimers = new Map<string, any>()
+  private lastDeviceFingerprints = new Map<string, string>()
+  private restoringDevices = false
+  private restoredDevices = false
 
   async init() {
     if (this.initialized) return
@@ -93,6 +98,9 @@ class AccountManager {
         void this.connectAccount(r.id).catch((err) => console.warn('[accounts] auto-connect failed', r.id, err))
       }
     }
+    // Pull WhatsApp device sessions saved on the backend for this system USERID
+    // (e.g. after signing in on another browser) and restore them automatically.
+    void this.restoreFromBackend().catch((err) => console.warn('[accounts] restoreFromBackend failed', err))
   }
 
   /** Subscribe to account list/status changes */
@@ -182,6 +190,161 @@ class AccountManager {
     if (!rec) return
     const clean = String(remark ?? '').replace(/\s+/g, ' ').trim().slice(0, 60)
     await this.saveRecord({ ...rec, remark: clean || undefined })
+    void this.syncDeviceToBackend(accountId)
+  }
+
+  private deviceKeyFor(rec: Pick<AccountRecord, 'phone' | 'jid' | 'lid' | 'id'>): string {
+    const phone = String(rec.phone || '').replace(/\D/g, '')
+    if (phone) return phone
+    const jid = jidNormalize(rec.jid || '')
+    if (jid) return jid
+    const lid = jidNormalize(rec.lid || '')
+    if (lid) return lid
+    return rec.id || ''
+  }
+
+  private scheduleDeviceSync(accountId: string, delay = 1200) {
+    const prev = this.deviceSyncTimers.get(accountId)
+    if (prev) clearTimeout(prev)
+    const timer = setTimeout(() => {
+      this.deviceSyncTimers.delete(accountId)
+      void this.syncDeviceToBackend(accountId)
+    }, delay)
+    this.deviceSyncTimers.set(accountId, timer)
+  }
+
+  /** Persist one account's device credentials + metadata to the backend (indexed by system USERID). */
+  async syncDeviceToBackend(accountId: string, opts: { force?: boolean } = {}): Promise<void> {
+    const rec = this.records.get(accountId)
+    const client = this.clients.get(accountId)
+    if (!rec || !client) return
+    try {
+      try {
+        client.flushAuth()
+      } catch {
+        // ignore
+      }
+      await new Promise((r) => setTimeout(r, 120))
+      const idb = getAccountIdb(accountId)
+      const keys = await idb.getAllKeys('auth')
+      const vals = await idb.getAll<string>('auth')
+      const auth: Record<string, string> = {}
+      for (let i = 0; i < keys.length; i++) {
+        const k = String(keys[i])
+        const v = vals[i]
+        if (!k) continue
+        if (typeof v === 'string') auth[k] = v
+        else if (v !== undefined) auth[k] = JSON.stringify(v)
+      }
+      if (!auth['creds']) return
+      const snapMe = client.getSnapshot().me || null
+      const phone = String(rec.phone || snapMe?.phone || (rec.jid ? jidUser(rec.jid) : '') || '').replace(/\D/g, '')
+      const jid = jidNormalize(rec.jid || snapMe?.jid || '')
+      const lid = jidNormalize(rec.lid || snapMe?.lid || '')
+      const deviceKey = phone || jid || lid || rec.id
+      if (!deviceKey) return
+      const fingerprint = [
+        deviceKey,
+        rec.name || '',
+        rec.remark || '',
+        typeof rec.avatar === 'string' ? rec.avatar : '',
+        jid,
+        lid,
+        auth['creds'] || '',
+      ].join('|')
+      if (!opts.force && this.lastDeviceFingerprints.get(accountId) === fingerprint) return
+      const payload: BackendDeviceRecord = {
+        DeviceKey: deviceKey,
+        Phone: phone,
+        Jid: jid,
+        Lid: lid,
+        Name: rec.name || '',
+        Remark: rec.remark || '',
+        Avatar: typeof rec.avatar === 'string' ? rec.avatar : '',
+        AddedAt: rec.addedAt || 0,
+        LastConnectedAt: rec.lastConnectedAt || 0,
+        LoggedOut: !!rec.loggedOut,
+        Auth: auth,
+        Me: snapMe,
+      }
+      await saveBackendDevice(payload)
+      this.lastDeviceFingerprints.set(accountId, fingerprint)
+    } catch (err) {
+      console.warn('[accounts] sync device to backend failed', accountId, err)
+    }
+  }
+
+  /**
+   * Load device records stored on the backend for the currently logged-in
+   * system USERID and import any account that is not yet present locally.
+   */
+  async restoreFromBackend(): Promise<void> {
+    if (this.restoredDevices || this.restoringDevices) return
+    this.restoringDevices = true
+    try {
+      const list = await fetchBackendDevices()
+      if (!list.length) {
+        this.restoredDevices = true
+        return
+      }
+      for (const dev of list) {
+        try {
+          if (dev.LoggedOut) continue
+          if (!dev.Auth || !dev.Auth['creds']) continue
+          const phone = String(dev.Phone || '').replace(/\D/g, '')
+          const jid = jidNormalize(dev.Jid || '')
+          const lid = jidNormalize(dev.Lid || '')
+          let exists = false
+          for (const r of this.records.values()) {
+            if (phone && r.phone && String(r.phone).replace(/\D/g, '') === phone) {
+              exists = true
+              break
+            }
+            if (jid && r.jid && jidNormalize(r.jid) === jid) {
+              exists = true
+              break
+            }
+            if (lid && r.lid && jidNormalize(r.lid) === lid) {
+              exists = true
+              break
+            }
+            if (dev.DeviceKey && this.deviceKeyFor(r) === dev.DeviceKey) {
+              exists = true
+              break
+            }
+          }
+          if (exists) continue
+          const payload = {
+            format: 'webws-account-backup',
+            version: 1,
+            exportedAt: new Date().toISOString(),
+            account: {
+              name: dev.Name || undefined,
+              remark: dev.Remark || undefined,
+              phone: phone || undefined,
+              jid: jid || undefined,
+              lid: lid || undefined,
+              avatar: dev.Avatar || undefined,
+              addedAt: dev.AddedAt || Date.now(),
+              lastConnectedAt: dev.LastConnectedAt || undefined,
+            },
+            me: dev.Me || undefined,
+            auth: dev.Auth,
+            contacts: [],
+            groups: [],
+            chats: [],
+          }
+          await this.importBackupAccount(JSON.stringify(payload))
+        } catch (err) {
+          console.warn('[accounts] restore backend device failed', dev.DeviceKey, err)
+        }
+      }
+      this.restoredDevices = true
+    } catch (err) {
+      console.warn('[accounts] restoreFromBackend failed', err)
+    } finally {
+      this.restoringDevices = false
+    }
   }
 
   private ensureClient(accountId: string): WaClient {
@@ -195,9 +358,12 @@ class AccountManager {
   }
 
   private wireClient(accountId: string, client: WaClient) {
+    let prevStatus = client.getSnapshot().status
     client.on('state', (snap) => {
       this.snapshots.set(accountId, snap)
       const rec = this.records.get(accountId)
+      const becameConnected = snap.status === 'connected' && !!snap.me && prevStatus !== 'connected'
+      prevStatus = snap.status
       if (snap.status === 'connected' && snap.me) {
         const base: AccountRecord = rec ? { ...rec } : { id: accountId, addedAt: Date.now() }
         const me: MeInfo = snap.me
@@ -212,7 +378,12 @@ class AccountManager {
         if (me.avatar !== undefined) base.avatar = me.avatar
         base.lastConnectedAt = Date.now()
         base.loggedOut = false
-        void this.saveRecord(base)
+        void this.saveRecord(base).then(() => {
+          // QR pairing, protocol import and reconnects all end up here; persist the
+          // device credentials so other browsers can restore this WhatsApp login.
+          if (becameConnected) this.scheduleDeviceSync(accountId, 400)
+          else this.scheduleDeviceSync(accountId, 1500)
+        })
       } else if (snap.status === 'logged_out' && rec && !rec.loggedOut) {
         void this.saveRecord({ ...rec, loggedOut: true })
       }
@@ -293,6 +464,8 @@ class AccountManager {
 
   /** Log out an account (unlinks device, clears its local chats) but keeps the record for re-pairing */
   async logoutAccount(accountId: string) {
+    const prior = this.records.get(accountId)
+    const deviceKey = prior ? this.deviceKeyFor(prior) : ''
     try {
       const client = this.clients.get(accountId) || this.ensureClient(accountId)
       await client.logout()
@@ -301,11 +474,26 @@ class AccountManager {
     }
     const rec = this.records.get(accountId)
     if (rec && !rec.loggedOut) await this.saveRecord({ ...rec, loggedOut: true })
+    const timer = this.deviceSyncTimers.get(accountId)
+    if (timer) {
+      clearTimeout(timer)
+      this.deviceSyncTimers.delete(accountId)
+    }
+    this.lastDeviceFingerprints.delete(accountId)
+    if (deviceKey) void deleteBackendDevice(deviceKey).catch((err) => console.warn('[accounts] delete backend device failed', err))
     this.scheduleEmit()
   }
 
   /** Log out and delete the account and its local database */
   async removeAccount(accountId: string) {
+    const prior = this.records.get(accountId)
+    const deviceKey = prior ? this.deviceKeyFor(prior) : ''
+    const syncTimer = this.deviceSyncTimers.get(accountId)
+    if (syncTimer) {
+      clearTimeout(syncTimer)
+      this.deviceSyncTimers.delete(accountId)
+    }
+    this.lastDeviceFingerprints.delete(accountId)
     const c = this.clients.get(accountId)
     try {
       if (c) await c.logout()
@@ -333,6 +521,7 @@ class AccountManager {
       // ignore
     }
     forgetAccountIdb(accountId)
+    if (deviceKey) void deleteBackendDevice(deviceKey).catch((err) => console.warn('[accounts] delete backend device failed', err))
     this.scheduleEmit()
   }
 
@@ -585,6 +774,7 @@ class AccountManager {
     } catch (err) {
       console.warn('[accounts] imported account connect failed', err)
     }
+    void this.syncDeviceToBackend(accountId, { force: true })
     this.scheduleEmit()
     return { accountId, existed: !!existing, phone: rec.phone, name: rec.name, kind: 'backup' as const }
   }
@@ -688,6 +878,8 @@ class AccountManager {
     } catch (err) {
       console.warn('[accounts] imported APP session connect failed', err)
     }
+    // Protocol session accounts must be backed up to the server immediately.
+    void this.syncDeviceToBackend(accountId, { force: true })
     this.scheduleEmit()
     return {
       accountId,

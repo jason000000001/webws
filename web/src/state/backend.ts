@@ -11,6 +11,7 @@ const REFRESH_KEY = 'webws:authRefresh'
 const USER_KEY = 'webws:authUser'
 const REMEMBER_ACCOUNT_KEY = 'webws:auth:lastAccount'
 const AUTH_DIRECT_KEY = 'webws:authDirect'
+const SESSION_KEY = 'webws:authSession'
 
 export const DEFAULT_SM2_PUBLIC_KEY =
   '04296E046812EDE8F2D4BBEE8D34F53641C2B10D5EE1576E5B21AFB4F4F4108B65E5D2303320D006B63501308532E6C0D1435262C655A754E4AB98BAE9EE49CA99'
@@ -85,6 +86,8 @@ async function mainAuthRequest<T = any>(path: string, options: ApiRequestOptions
   const headers: Record<string, string> = { ...(options.headers || {}) }
   const token = getAuthToken()
   if (options.auth !== false && token) headers.Authorization = `Bearer ${token}`
+  const sessionId = getAuthSessionId()
+  if (options.auth !== false && sessionId) headers['X-WebWS-Session'] = sessionId
   let bodyInit: any = options.body
   if (bodyInit !== undefined && bodyInit !== null && typeof bodyInit !== 'string') {
     if (!headers['Content-Type']) headers['Content-Type'] = 'application/json'
@@ -102,7 +105,11 @@ async function mainAuthRequest<T = any>(path: string, options: ApiRequestOptions
     try { data = JSON.parse(text) } catch { data = text }
   }
   if (!res.ok) {
-    if (res.status === 401 && options.auth !== false && !options.suppressAuthEvent) emitAuthExpired()
+    if (res.status === 401 && options.auth !== false && !options.suppressAuthEvent) {
+      const msg = errorMessageFrom(data, res.status)
+      const kicked = !!(data && typeof data === 'object' && (data as any).kicked)
+      emitAuthExpired(msg, kicked)
+    }
     throw new ApiError(res.status, errorMessageFrom(data, res.status), data)
   }
   return data as T
@@ -126,6 +133,15 @@ export function clearAuthStorage() {
   safeStorageSet(REFRESH_KEY, '')
   safeStorageSet(USER_KEY, '')
   safeStorageSet(AUTH_DIRECT_KEY, '')
+  safeStorageSet(SESSION_KEY, '')
+}
+
+export function getAuthSessionId(): string {
+  return safeStorageGet(SESSION_KEY)
+}
+
+export function setAuthSessionId(sessionId: string) {
+  safeStorageSet(SESSION_KEY, sessionId)
 }
 
 function isDirectAuth(): boolean {
@@ -153,9 +169,9 @@ function cacheAuthUser(user: BackendUser | null) {
   safeStorageSet(USER_KEY, user ? JSON.stringify(user) : '')
 }
 
-function emitAuthExpired() {
+function emitAuthExpired(message?: string, kicked?: boolean) {
   try {
-    window.dispatchEvent(new CustomEvent('webws:auth-expired'))
+    window.dispatchEvent(new CustomEvent('webws:auth-expired', { detail: { message, kicked: !!kicked } }))
   } catch {
     // ignore
   }
@@ -195,6 +211,8 @@ export async function apiRequest<T = any>(path: string, options: ApiRequestOptio
   const headers: Record<string, string> = { ...(options.headers || {}) }
   const token = getAuthToken()
   if (options.auth !== false && token) headers.Authorization = `Bearer ${token}`
+  const sessionId = getAuthSessionId()
+  if (options.auth !== false && sessionId) headers['X-WebWS-Session'] = sessionId
   let bodyInit: any = options.body
   if (bodyInit !== undefined && bodyInit !== null && !(bodyInit instanceof FormData) && typeof bodyInit !== 'string') {
     if (!headers['Content-Type'] && !headers['content-type']) headers['Content-Type'] = 'application/json'
@@ -220,7 +238,9 @@ export async function apiRequest<T = any>(path: string, options: ApiRequestOptio
   if (res.status === 404 && options.allow404) return null as T
   if (!res.ok) {
     if (res.status === 401 && options.auth !== false) {
-      if (!options.suppressAuthEvent) emitAuthExpired()
+      const msg = errorMessageFrom(data, res.status)
+      const kicked = !!(data && typeof data === 'object' && (data as any).kicked)
+      if (!options.suppressAuthEvent) emitAuthExpired(msg, kicked)
     }
     throw new ApiError(res.status, errorMessageFrom(data, res.status), data)
   }
@@ -328,8 +348,9 @@ export async function loginWithAccount(account: string, password: string): Promi
       resp.headers.get('access-token') || resp.headers.get('Access-Token') || bodyTokens.accessToken || ''
     const refreshToken =
       resp.headers.get('x-access-token') || resp.headers.get('X-Access-Token') || bodyTokens.refreshToken || ''
+    const sessionId = resp.headers.get('x-webws-session') || resp.headers.get('X-WebWS-Session') || ''
     if (!accessToken) throw new ApiError(resp.status, '登录成功，但服务器未返回访问令牌（access-token）', respBody)
-    return { accessToken, refreshToken, body: respBody }
+    return { accessToken, refreshToken, sessionId, body: respBody }
   }
   const doLogin = async (url: string) => {
     try {
@@ -348,7 +369,7 @@ export async function loginWithAccount(account: string, password: string): Promi
     }
     return parseLogin(res, body)
   }
-  let login: { accessToken: string; refreshToken: string; body: any }
+  let login: { accessToken: string; refreshToken: string; sessionId: string; body: any }
   let usedDirect = false
   try {
     login = await doLogin(apiUrl('/api/auth/login'))
@@ -366,6 +387,8 @@ export async function loginWithAccount(account: string, password: string): Promi
   }
   const { accessToken, refreshToken, body } = login
   setAuthTokens(accessToken, refreshToken)
+  const sessionId = login.sessionId || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `s_${Date.now()}_${Math.random().toString(36).slice(2)}`)
+  setAuthSessionId(sessionId)
   safeStorageSet(AUTH_DIRECT_KEY, usedDirect ? '1' : '')
   setLastLoginAccount(acc)
   let user: BackendUser | null = normalizeUserInfo(body, acc)
@@ -410,7 +433,10 @@ export async function verifyStoredSession(): Promise<{ user: BackendUser | null;
     return { user: user || normalizeUserInfo(null, getCachedAuthUser()?.account) }
   } catch (err: any) {
     if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+      const kicked = !!(err.body && typeof err.body === 'object' && (err.body as any).kicked)
+      const msg = kicked ? err.message : undefined
       clearAuthStorage()
+      if (kicked) emitAuthExpired(msg, true)
       return { user: null }
     }
     // Network / upstream temporarily unavailable: keep token and show login with retry option.
@@ -546,4 +572,91 @@ export async function saveContactProfile(uid: string, contactId: string, profile
   )
   const normalized = normalizeContactProfile(raw)
   return normalized.ContactId ? normalized : normalizeContactProfile(body)
+}
+
+// ------------------------------------------------------------------ account device storage
+export interface BackendDeviceRecord {
+  DeviceKey: string
+  Phone: string
+  Jid: string
+  Lid: string
+  Name: string
+  Remark: string
+  Avatar: string
+  AddedAt: number
+  LastConnectedAt: number
+  LoggedOut: boolean
+  Auth: Record<string, string>
+  Me: any
+}
+
+function normalizeBackendDevice(raw: any): BackendDeviceRecord {
+  const rawAuth = pick(raw, 'auth')
+  const auth: Record<string, string> = {}
+  if (rawAuth && typeof rawAuth === 'object' && !Array.isArray(rawAuth)) {
+    for (const [k, v] of Object.entries(rawAuth)) {
+      if (!k) continue
+      if (typeof v === 'string') auth[k] = v
+      else if (v !== null && v !== undefined) auth[k] = JSON.stringify(v)
+    }
+  }
+  return {
+    DeviceKey: String(pick(raw, 'deviceKey') ?? pick(raw, 'device_key') ?? ''),
+    Phone: String(pick(raw, 'phone') ?? ''),
+    Jid: String(pick(raw, 'jid') ?? ''),
+    Lid: String(pick(raw, 'lid') ?? ''),
+    Name: String(pick(raw, 'name') ?? ''),
+    Remark: String(pick(raw, 'remark') ?? ''),
+    Avatar: String(pick(raw, 'avatar') ?? ''),
+    AddedAt: Number(pick(raw, 'addedAt') ?? 0) || 0,
+    LastConnectedAt: Number(pick(raw, 'lastConnectedAt') ?? 0) || 0,
+    LoggedOut: !!pick(raw, 'loggedOut'),
+    Auth: auth,
+    Me: pick(raw, 'me') ?? null,
+  }
+}
+
+/** Read WhatsApp device login records stored on the backend for the current system USERID. */
+export async function fetchBackendDevices(): Promise<BackendDeviceRecord[]> {
+  if (!getAuthToken()) return []
+  try {
+    const raw: any = await apiRequest('/api/devices', { suppressAuthEvent: true })
+    const list = Array.isArray(raw) ? raw : Array.isArray(raw?.data) ? raw.data : Array.isArray(raw?.result) ? raw.result : []
+    return list.map(normalizeBackendDevice).filter((d: BackendDeviceRecord) => d.DeviceKey)
+  } catch (err) {
+    console.warn('[device] load backend devices failed', err)
+    return []
+  }
+}
+
+/** Upsert one WhatsApp device login record on the backend, indexed by system USERID. */
+export async function saveBackendDevice(record: BackendDeviceRecord): Promise<void> {
+  if (!getAuthToken() || !record.DeviceKey) return
+  await apiRequest(`/api/devices/${encodeURIComponent(record.DeviceKey)}`, {
+    method: 'PUT',
+    body: {
+      DeviceKey: record.DeviceKey,
+      Phone: record.Phone || '',
+      Jid: record.Jid || '',
+      Lid: record.Lid || '',
+      Name: record.Name || '',
+      Remark: record.Remark || '',
+      Avatar: record.Avatar || '',
+      AddedAt: record.AddedAt || 0,
+      LastConnectedAt: record.LastConnectedAt || 0,
+      LoggedOut: !!record.LoggedOut,
+      Auth: record.Auth || {},
+      Me: record.Me ?? null,
+    },
+    suppressAuthEvent: true,
+  })
+}
+
+/** Remove one WhatsApp device login record from the backend. */
+export async function deleteBackendDevice(deviceKey: string): Promise<void> {
+  if (!getAuthToken() || !deviceKey) return
+  await apiRequest(`/api/devices/${encodeURIComponent(deviceKey)}`, {
+    method: 'DELETE',
+    suppressAuthEvent: true,
+  })
 }

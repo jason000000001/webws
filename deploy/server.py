@@ -10,7 +10,9 @@ import json
 import mimetypes
 import os
 import posixpath
+import socket
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -119,7 +121,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, Range")
-        self.send_header("Access-Control-Expose-Headers", "access-token, x-access-token")
+        self.send_header("Access-Control-Expose-Headers", "access-token, x-access-token, x-webws-session")
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -157,7 +159,7 @@ class Handler(BaseHTTPRequestHandler):
         body = b"" if method in ("GET", "HEAD") else self._read_body()
         url = BACKEND_BASE + path + (("?" + query) if query else "")
         headers = {"Accept": self.headers.get("Accept") or "application/json"}
-        for h in ("Authorization", "Content-Type"):
+        for h in ("Authorization", "Content-Type", "X-WebWS-Session"):
             v = self.headers.get(h)
             if v:
                 headers[h] = v
@@ -179,13 +181,95 @@ class Handler(BaseHTTPRequestHandler):
                     pass
             ctype = resp_headers.get("Content-Type") or "application/json; charset=utf-8"
             extra = {"Cache-Control": "no-store", "Access-Control-Allow-Origin": "*"}
-            for h in ("access-token", "x-access-token"):
+            for h in ("access-token", "x-access-token", "x-webws-session"):
                 v = resp_headers.get(h)
                 if v:
                     extra[h] = v
             self._send_bytes(status, resp_body, ctype, extra, head_only=head_only)
         except Exception as exc:
             self._send_json(502, {"code": 502, "message": "后端服务不可用：%s" % exc}, {"Access-Control-Allow-Origin": "*"}, head_only=head_only)
+
+    def handle_websocket(self, path: str, query: str):
+        """Tunnel a WebSocket upgrade to the backend service (used for system SSO presence)."""
+        if (self.headers.get("Upgrade") or "").lower() != "websocket":
+            self._send_json(400, {"code": 400, "message": "WebSocket upgrade required"})
+            return
+        target = urllib.parse.urlsplit(BACKEND_BASE)
+        host = target.hostname or "127.0.0.1"
+        port = target.port or (443 if target.scheme == "https" else 80)
+        try:
+            upstream = socket.create_connection((host, port), timeout=10.0)
+        except Exception as exc:
+            self._send_json(502, {"code": 502, "message": "后端 WebSocket 服务不可用：%s" % exc})
+            return
+        try:
+            req_path = path + (("?" + query) if query else "")
+            lines = ["GET %s HTTP/1.1" % req_path]
+            for h in ("Host", "Upgrade", "Connection", "Sec-WebSocket-Key", "Sec-WebSocket-Version", "Sec-WebSocket-Protocol", "Origin", "Authorization", "Cookie"):
+                v = self.headers.get(h)
+                if v:
+                    if h == "Host":
+                        v = "%s:%d" % (host, port)
+                    lines.append("%s: %s" % (h, v))
+            lines.append("X-Forwarded-For: %s" % self.client_address[0])
+            upstream.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1"))
+
+            upstream.settimeout(10.0)
+            response = b""
+            while b"\r\n\r\n" not in response:
+                chunk = upstream.recv(4096)
+                if not chunk:
+                    break
+                response += chunk
+            head, sep, rest = response.partition(b"\r\n\r\n")
+            if not head:
+                raise RuntimeError("empty handshake response")
+            self.wfile.write(head + sep)
+            if rest:
+                self.wfile.write(rest)
+            self.wfile.flush()
+            if b" 101 " not in head.split(b"\r\n", 1)[0] + b" ":
+                self.close_connection = True
+                return
+
+            client_sock = self.connection
+            upstream.settimeout(120.0)
+            client_sock.settimeout(120.0)
+
+            def pipe(src, dst):
+                try:
+                    while True:
+                        data = src.recv(65536)
+                        if not data:
+                            break
+                        dst.sendall(data)
+                except Exception:
+                    pass
+                finally:
+                    try:
+                        dst.shutdown(socket.SHUT_WR)
+                    except Exception:
+                        pass
+
+            t1 = threading.Thread(target=pipe, args=(client_sock, upstream), daemon=True)
+            t2 = threading.Thread(target=pipe, args=(upstream, client_sock), daemon=True)
+            t1.start()
+            t2.start()
+            t1.join()
+            t2.join()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as exc:
+            try:
+                self.log_message("websocket proxy error: %s", exc)
+            except Exception:
+                pass
+        finally:
+            try:
+                upstream.close()
+            except Exception:
+                pass
+            self.close_connection = True
 
     def handle_request(self, head_only: bool = False, method: str = "GET"):
         try:
@@ -201,6 +285,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(200, load_version(), {"Cache-Control": "no-store"}, head_only=head_only)
             elif path == "/healthz":
                 self._send_bytes(200, b"ok", "text/plain; charset=utf-8", {"Cache-Control": "no-store"}, head_only=head_only)
+            elif path.startswith("/ws/"):
+                self.handle_websocket(path, parsed.query)
             else:
                 self.serve_static(path, head_only)
         except (BrokenPipeError, ConnectionResetError):

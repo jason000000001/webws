@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { Lock, MessageSquare, MonitorSmartphone, RefreshCw } from 'lucide-react'
 import { useUi } from './state/store'
 import { clearAuthStorage, verifyStoredSession } from './state/backend'
+import { startSessionSocket, stopSessionSocket } from './state/sessionSocket'
 import { LoginPage } from './ui/LoginPage'
 import { takeOverTab } from './state/tabLock'
 import { wa } from './protocol/client'
@@ -45,9 +46,10 @@ export function App() {
       }
     }
     void check()
-    const onExpired = () => {
+    const onExpired = (ev: Event) => {
+      const detail = (ev as CustomEvent | undefined)?.detail
       clearAuthStorage()
-      setAuthNotice('登录已过期，请重新登录')
+      setAuthNotice(String(detail?.message || '登录已过期，请重新登录'))
       setAuthState('login')
     }
     window.addEventListener('webws:auth-expired', onExpired)
@@ -56,6 +58,12 @@ export function App() {
       window.removeEventListener('webws:auth-expired', onExpired)
     }
   }, [])
+
+  useEffect(() => {
+    if (authState !== 'authed') return
+    startSessionSocket()
+    return () => stopSessionSocket()
+  }, [authState])
 
   if (authState === 'checking') {
     return (
