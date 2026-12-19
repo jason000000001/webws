@@ -20,7 +20,8 @@
     "AccountPoolQueue": "dhk_deviceinfo_Development",
     "AccountPoolService": "dhk_rpc",
     "AccountPoolSyncEventType": 3,
-    "SystemAccountStatusEventType": 4
+    "SystemAccountStatusEventType": 4,
+    "ContactProfileSyncEventType": 5
   },
   "ContactStore": {
     "ConnectionString": "Host=127.0.0.1;Port=5432;Database=message_client;Username=webws;Password=webws_pg_2026"
