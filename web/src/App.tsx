@@ -6,6 +6,7 @@ import { startSessionSocket, stopSessionSocket } from './state/sessionSocket'
 import { LoginPage } from './ui/LoginPage'
 import { takeOverTab } from './state/tabLock'
 import { wa } from './protocol/client'
+import { accounts } from './protocol/accounts'
 import { AccountRail } from './ui/Rail'
 import { ChatListColumn } from './ui/Sidebar'
 import { AccountsListColumn, AccountsMain } from './ui/AccountManager'
@@ -49,6 +50,12 @@ export function App() {
     const onExpired = (ev: Event) => {
       const detail = (ev as CustomEvent | undefined)?.detail
       clearAuthStorage()
+      // Close WhatsApp sockets so another browser that logged in can take over.
+      try {
+        accounts.releaseAll()
+      } catch {
+        // ignore
+      }
       setAuthNotice(String(detail?.message || '登录已过期，请重新登录'))
       setAuthState('login')
     }
@@ -103,6 +110,15 @@ function Workspace() {
 
   useEffect(() => {
     void useUi.getState().bootstrap()
+    const syncDevices = () => {
+      if (document.visibilityState === 'visible') void accounts.restoreFromBackend(true)
+    }
+    window.addEventListener('focus', syncDevices)
+    document.addEventListener('visibilitychange', syncDevices)
+    return () => {
+      window.removeEventListener('focus', syncDevices)
+      document.removeEventListener('visibilitychange', syncDevices)
+    }
   }, [])
 
   useEffect(() => {

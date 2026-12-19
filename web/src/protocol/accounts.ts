@@ -278,8 +278,8 @@ class AccountManager {
    * Load device records stored on the backend for the currently logged-in
    * system USERID and import any account that is not yet present locally.
    */
-  async restoreFromBackend(): Promise<void> {
-    if (this.restoredDevices || this.restoringDevices) return
+  async restoreFromBackend(force = false): Promise<void> {
+    if (this.restoringDevices || (this.restoredDevices && !force)) return
     this.restoringDevices = true
     try {
       const list = await fetchBackendDevices()
@@ -933,6 +933,22 @@ class AccountManager {
     const outcome = await this.importAccountsText(rawText)
     if (!outcome.results.length) throw new Error(outcome.errors[0]?.message || '导入失败')
     return outcome.results[0]
+  }
+
+  /** Recreate clients and connections for stored accounts (used after re-login in the same page). */
+  resumeStored() {
+    for (const r of [...this.records.values()]) {
+      if (r.loggedOut) continue
+      if (this.clients.has(r.id)) {
+        try {
+          this.clients.get(r.id)?.resume()
+        } catch {
+          // ignore
+        }
+        continue
+      }
+      void this.connectAccount(r.id).catch((err) => console.warn('[accounts] resume stored account failed', r.id, err))
+    }
   }
 
   /** Skip reconnect backoff for every account that is currently waiting to reconnect. */

@@ -880,7 +880,14 @@ export const useUi = create<UiState>((set, get) => ({
   },
 
   bootstrap: async () => {
-    if (bootstrapped) return
+    if (bootstrapped) {
+      // Re-entering the workspace after logging in again in the same page:
+      // pull any device sessions stored on the backend since the last visit
+      // and recreate WhatsApp connections released when kicked offline.
+      void accounts.restoreFromBackend(true)
+      accounts.resumeStored()
+      return
+    }
     bootstrapped = true
     // Only one tab may own WhatsApp sockets at a time (same IndexedDB creds);
     // other tabs stand by and take over when this one closes.
