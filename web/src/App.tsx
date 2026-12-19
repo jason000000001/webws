@@ -50,7 +50,13 @@ export function App() {
     const onExpired = (ev: Event) => {
       const detail = (ev as CustomEvent | undefined)?.detail
       clearAuthStorage()
-      // Close WhatsApp sockets so another browser that logged in can take over.
+      // Reset the workspace back to the account list and release all active
+      // WhatsApp clients so another browser that logged in can take over.
+      try {
+        useUi.getState().backToAccounts()
+      } catch {
+        // ignore
+      }
       try {
         accounts.releaseAll()
       } catch {
