@@ -1186,6 +1186,18 @@ export class WaClient {
     }
   }
 
+  /** Public entry to request a full WhatsApp sync now (used after merging restored chat metadata). */
+  async triggerFullWhatsAppSync(): Promise<void> {
+    const sock = this.sock
+    if (!sock || this.snapshot.status !== 'connected') return
+    try {
+      await this.db.setMeta('waFullSyncPending', true)
+      await this.performFullWhatsAppSync(sock)
+    } catch (err) {
+      console.warn('[client] triggerFullWhatsAppSync failed', err)
+    }
+  }
+
   /**
    * Ask WhatsApp once for a fresh snapshot of contacts/app state and groups,
    * then pull recent on-demand history for known chats/contacts/groups.

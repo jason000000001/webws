@@ -302,6 +302,51 @@ class AccountManager {
     }
   }
 
+  /** Merge chat-list metadata from the backend into an existing local account. */
+  private async mergeBackendChats(accountId: string, chats: any[]): Promise<void> {
+    if (!Array.isArray(chats) || !chats.length) return
+    try {
+      const c = this.clients.get(accountId)
+      if (!c) return
+      try {
+        await c.init()
+      } catch {
+        // ignore init error; db may still be usable
+      }
+      let merged = 0
+      for (const raw of chats) {
+        try {
+          const jid = jidNormalize(raw?.jid || '')
+          if (!jid) continue
+          const existing = c.db.getChat(jid)
+          if (!existing) {
+            await c.db.upsertChat(jid, {
+              ...raw,
+              jid,
+              type: raw?.type || (jid.endsWith('@g.us') ? 'group' : jid.endsWith('@lid') ? 'dm' : 'dm'),
+            })
+            merged++
+          } else {
+            const patch: any = {}
+            if (!existing.lastMsgAt && raw?.lastMsgAt) patch.lastMsgAt = raw.lastMsgAt
+            if (!existing.lastMsgText && raw?.lastMsgText) patch.lastMsgText = raw.lastMsgText
+            if (!existing.name && raw?.name) patch.name = raw.name
+            if (Object.keys(patch).length) await c.db.updateChat(jid, patch)
+          }
+        } catch {
+          // skip malformed chat
+        }
+      }
+      if (merged > 0) {
+        const syncedAt = await c.db.getMeta<number>('waFullSyncAt').catch(() => undefined)
+        if (!syncedAt) void c.triggerFullWhatsAppSync().catch(() => {})
+        this.scheduleEmit()
+      }
+    } catch (err) {
+      console.warn('[accounts] merge backend chats failed', accountId, err)
+    }
+  }
+
   /**
    * Load device records stored on the backend for the currently logged-in
    * system USERID and import any account that is not yet present locally.
@@ -341,7 +386,19 @@ class AccountManager {
               break
             }
           }
-          if (exists) continue
+          if (exists) {
+            if (Array.isArray(dev.Chats) && dev.Chats.length) {
+              const local = [...this.records.values()].find((r) => {
+                if (dev.DeviceKey && this.deviceKeyFor(r) === dev.DeviceKey) return true
+                if (phone && r.phone && String(r.phone).replace(/\D/g, '') === phone) return true
+                if (jid && r.jid && jidNormalize(r.jid) === jid) return true
+                if (lid && r.lid && jidNormalize(r.lid) === lid) return true
+                return false
+              })
+              if (local) await this.mergeBackendChats(local.id, dev.Chats)
+            }
+            continue
+          }
           const payload = {
             format: 'webws-account-backup',
             version: 1,
