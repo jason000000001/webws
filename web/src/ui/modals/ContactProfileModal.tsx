@@ -193,10 +193,15 @@ export function ContactProfileModal({
               <span className={LABEL}>称呼</span>
               <input value={remarkNick} onChange={(e) => setRemarkNick(e.target.value)} placeholder="请输入称呼" className={INPUT} />
             </label>
-            <label className="block">
+            <div className="block">
               <span className={LABEL}>所属客服</span>
-              <input value={owner} disabled title="由当前系统登录账号自动确定，不可编辑" className={INPUT} />
-            </label>
+              <div
+                title="由当前系统登录账号自动确定，不可编辑"
+                className="flex h-10 w-full cursor-default select-text items-center rounded-lg border border-transparent bg-[var(--bg-panel)] px-3 text-[13.5px] font-medium text-[var(--text-primary)]"
+              >
+                {owner || '—'}
+              </div>
+            </div>
             <label className="block">
               <span className={LABEL}>性别</span>
               <select value={gender} onChange={(e) => setGender(e.target.value)} className={cn(INPUT, 'pr-2')}>
