@@ -23,8 +23,10 @@ fs.writeFileSync('$ROOT/web/dist/version.json', JSON.stringify({ version: pkg.ve
 "
 
 echo "[3/7] Uploading site..."
-ssh "${SSH_OPTS[@]}" "$SERVER" 'mkdir -p /opt/webws/site && rm -rf /opt/webws/site/*'
-tar -czf - -C "$ROOT/web/dist" . | ssh "${SSH_OPTS[@]}" "$SERVER" 'tar -xzf - -C /opt/webws/site'
+# Keep previously hashed assets so already-open pages can still lazily load
+# chunks after a deployment; only index.html / version.json get overwritten.
+ssh "${SSH_OPTS[@]}" "$SERVER" 'mkdir -p /opt/webws/site/assets'
+tar -czf - -C "$ROOT/web/dist" . | ssh "${SSH_OPTS[@]}" "$SERVER" 'tar -xzf - -C /opt/webws/site && find /opt/webws/site/assets -type f -mtime +30 -delete'
 
 echo "[4/7] Uploading server.py..."
 scp "${SSH_OPTS[@]}" "$ROOT/deploy/server.py" "$SERVER:/opt/webws/server.py" >/dev/null
