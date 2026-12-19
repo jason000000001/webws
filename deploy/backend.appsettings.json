@@ -13,8 +13,8 @@
   "RabbitMQ": {
     "HostName": "rabbitmq-sg-nnu4jastu01.cn-hongkong.amqp-0.net.mq.amqp.aliyuncs.com",
     "Port": 5672,
-    "UserName": "MjpyYWJiaXRtcS1zZy1ubnU0amFzdHUwMTpMVEFJNXQ1cTdTeDNGb0h3RTdHbTlyZXY=",
-    "Password": "MDJBQ0E0QUU3QzREMzgzRTUxMUE4QkFGMzA2OTM5NDBDNzYzMEM4MDoxNzYzNzg4ODU4MzQx",
+    "UserName": "MjpyYWJiaXRtcS1zZy1ubnU0amFzdHUwMTpMVEFJNXRGTXpzVWQ3dzluaEdTUHhIZFA=",
+    "Password": "RUY2NDhFRkE2QjVDQUY2MkJEMDE2MzY1MzU1OTI3OTY5RDdBQkJBODoxNzk3MTY5NjQyMzU3",
     "FanEventQueue": "dhk_msg_service_call_Development",
     "FanEventService": "Dhk_Sis"
   },
