@@ -233,7 +233,7 @@ function ContactInfo({ chat }: { chat: ChatDTO }) {
                 ['年龄', typeof profile.Remark?.Age === 'number' ? String(profile.Remark.Age) : ''],
                 ['性别', profile.Remark?.Gender],
                 ['区域', profile.Remark?.Region],
-                ['分组', (profile.Groups || []).join('、')],
+                ['标记', (profile.Groups || []).join('、')],
               ]
                 .filter(([, v]) => String(v || '').trim())
                 .map(([label, value]) => (
@@ -377,6 +377,7 @@ function ContactInfo({ chat }: { chat: ChatDTO }) {
         initial={profile}
         defaultNickName={contact?.notify || name}
         defaultRemarkName={contact?.name || ''}
+        defaultPhone={contact?.phone || phone}
         onClose={() => setProfileEditOpen(false)}
         onSaved={(saved) => void saveLocalRemarkName(saved)}
       />

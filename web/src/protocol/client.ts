@@ -3262,6 +3262,9 @@ export class WaClient {
       }
     }
     this.diag(`contact-add jid=${pnJid} name=${savedName} synced=${synced}`)
+    // Actively adding a new stranger counts as 圈粉 +1 and must be reported to the backend.
+    void this.db.recordGrowth('outbound').catch(() => {})
+    this.reportOutboundFan(pnJid, savedName)
     return { jid: pnJid, name: savedName, added: true, existed: false, synced }
   }
 

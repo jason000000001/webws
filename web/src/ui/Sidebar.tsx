@@ -44,11 +44,12 @@ import { useUi } from '../state/store'
 import { db, contactDisplayName, chatDisplayName } from '../protocol/db'
 import { wa } from '../protocol/client'
 import { formatPhone, jidIsGroup, jidUser } from '../protocol/normalize'
-import { accountUidFromMe, contactIdFromJid, fetchContactProfile, saveContactProfile } from '../state/backend'
+import { accountUidFromMe, contactIdFromJid, fetchContactProfile, saveContactProfile, type ContactProfile } from '../state/backend'
 import type { ChatDTO, ChatGroupDTO } from '../protocol/types'
 import { Avatar, IconBtn, Tooltip, cn, formatChatTime } from './common'
 import { ContextMenu, type MenuItem } from './ContextMenu'
 import { AppStatusBar } from './StatusBar'
+import { ContactProfileModal } from './modals/ContactProfileModal'
 import { accountTitle } from './AccountManager'
 
 /** Second column when the "消息" rail section is active: chat list + account card + add-device entry */
@@ -87,6 +88,15 @@ export function ChatListColumn() {
   const [bulkMode, setBulkMode] = useState(false)
   const [selectedJids, setSelectedJids] = useState<Set<string>>(new Set())
   const [bulkBusy, setBulkBusy] = useState(false)
+  const [editInfo, setEditInfo] = useState<{
+    chat: ChatDTO
+    uid: string
+    contactId: string
+    phone: string
+    profile: ContactProfile | null
+    defaultNickName: string
+    defaultRemarkName: string
+  } | null>(null)
 
   const archivedCount = useMemo(() => chats.filter((c) => c.archived).length, [chats])
 
@@ -270,6 +280,60 @@ export function ChatListColumn() {
     }
   }
 
+  const openEditInfo = async (chat: ChatDTO) => {
+    try {
+      const snap: any = wa.getSnapshot?.() || {}
+      const uid = accountUidFromMe(snap.me || useUi.getState().me)
+      const contact = db.getContact(chat.jid)
+      const phone = contact?.phone || chat.phone || (chat.jid.endsWith('@s.whatsapp.net') ? jidUser(chat.jid) : '')
+      const contactId = contactIdFromJid(chat.jid, phone)
+      if (!uid || !contactId) {
+        toast('缺少账号或联系人标识，请稍后重试', 'error')
+        return
+      }
+      let profile: ContactProfile | null = null
+      try {
+        profile = await fetchContactProfile(uid, contactId)
+      } catch (err) {
+        console.warn('[contact] load profile failed', err)
+      }
+      setEditInfo({
+        chat,
+        uid,
+        contactId,
+        phone: phone || contactId,
+        profile,
+        defaultNickName: contact?.notify || chatDisplayName(chat),
+        defaultRemarkName: contact?.name || '',
+      })
+    } catch (err: any) {
+      toast(err?.message || '加载联系人信息失败', 'error')
+    }
+  }
+
+  const handleInfoSaved = async (saved: ContactProfile) => {
+    const chat = editInfo?.chat
+    setEditInfo(null)
+    toast('联系人信息已保存', 'success')
+    if (!chat) return
+    const remarkNick = String(saved.Remark?.NickName || '').trim()
+    if (remarkNick && remarkNick !== String(db.getContact(chat.jid)?.name || '')) {
+      try {
+        const c = db.getContact(chat.jid)
+        await db.upsertContact({
+          jid: c?.jid || chat.jid,
+          lid: c?.lid,
+          phone: c?.phone || chat.phone,
+          name: remarkNick,
+        })
+        await db.updateChat(chat.jid, { name: remarkNick })
+        await useUi.getState().refreshChats()
+      } catch {
+        // local name sync is best effort
+      }
+    }
+  }
+
   const promptNewGroup = async (moveChatJid?: string) => {
     const raw = prompt('新建分组名称')
     if (raw === null) return
@@ -354,6 +418,9 @@ export function ChatListColumn() {
   const chatMenuItems = (chat: ChatDTO): MenuItem[] => {
     const items: MenuItem[] = []
     items.push({ label: '编辑备注', icon: <Pencil size={16} />, onClick: () => void editRemark(chat) })
+    if (!isGroupChat(chat)) {
+      items.push({ label: '编辑信息', icon: <Contact size={16} />, onClick: () => void openEditInfo(chat) })
+    }
     items.push({
       label: chat.pinned ? '取消置顶' : '置顶聊天',
       icon: chat.pinned ? <PinOff size={16} /> : <Pin size={16} />,
@@ -943,6 +1010,18 @@ export function ChatListColumn() {
         <AppStatusBar />
       </div>
 
+      {editInfo && (
+        <ContactProfileModal
+          uid={editInfo.uid}
+          contactId={editInfo.contactId}
+          initial={editInfo.profile}
+          defaultNickName={editInfo.defaultNickName}
+          defaultRemarkName={editInfo.defaultRemarkName}
+          defaultPhone={editInfo.phone}
+          onClose={() => setEditInfo(null)}
+          onSaved={(saved) => void handleInfoSaved(saved)}
+        />
+      )}
       {menuAt && (
         <ContextMenu
           x={menuAt.x}
