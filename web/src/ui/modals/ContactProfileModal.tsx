@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react'
 import { Loader2, Plus, Save, Trash2, X } from 'lucide-react'
-import { saveContactProfile, type ContactProfile } from '../../state/backend'
+import { getCachedAuthUser, saveContactProfile, type ContactProfile } from '../../state/backend'
 import { Modal, cn } from '../common'
 
 const INPUT =
@@ -31,6 +31,8 @@ export function ContactProfileModal({
   onSaved: (profile: ContactProfile) => void
 }) {
   const fixedExtras = initial?.Remark?.Extra || {}
+  const cachedUser = getCachedAuthUser()
+  const systemAccount = String(cachedUser?.userName || cachedUser?.account || '').trim()
   const initialOtherExtras = useMemo(
     () =>
       Object.entries(initial?.Remark?.Extra || {})
@@ -45,7 +47,7 @@ export function ContactProfileModal({
   const [gender, setGender] = useState(initial?.Remark?.Gender || '')
   const [region, setRegion] = useState(initial?.Remark?.Region || '')
   const [note, setNote] = useState(initial?.Remark?.Note || '')
-  const [owner, setOwner] = useState(fixedExtras['所属客服'] || '')
+  const [owner] = useState(systemAccount || fixedExtras['所属客服'] || '')
   const [fundTags, setFundTags] = useState(fixedExtras['资金标签'] || '')
   const [categoryTags, setCategoryTags] = useState(fixedExtras['类别标签'] || '')
   const [source, setSource] = useState(fixedExtras['数据来源'] || '')
@@ -193,7 +195,7 @@ export function ContactProfileModal({
             </label>
             <label className="block">
               <span className={LABEL}>所属客服</span>
-              <input value={owner} onChange={(e) => setOwner(e.target.value)} placeholder="例如 客服姓名 / 工号" className={INPUT} />
+              <input value={owner} disabled title="由当前系统登录账号自动确定，不可编辑" className={INPUT} />
             </label>
             <label className="block">
               <span className={LABEL}>性别</span>
