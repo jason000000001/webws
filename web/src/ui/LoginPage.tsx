@@ -21,6 +21,7 @@ import {
   setLastLoginAccount,
   type BackendUser,
 } from '../state/backend'
+import { APP_VERSION } from '../state/version'
 
 const FEATURES = [
   { icon: <ShieldCheck size={17} />, title: '专注客户沟通', desc: '消息集中处理，快速响应咨询' },
@@ -104,8 +105,13 @@ export function LoginPage({
               <MessageCircle size={36} strokeWidth={2.2} className="relative z-10 text-white drop-shadow" />
             </div>
             <div>
-              <div className="text-[44px] font-semibold leading-none tracking-tight">
-                Web<span className="text-[#25d366]">WS</span>
+              <div className="flex items-baseline gap-2.5">
+                <div className="text-[44px] font-semibold leading-none tracking-tight">
+                  Web<span className="text-[#25d366]">WS</span>
+                </div>
+                <span className="rounded-md border border-white/10 bg-white/[0.06] px-1.5 py-0.5 font-mono text-[11.5px] leading-none text-white/50">
+                  v{APP_VERSION}
+                </span>
               </div>
               <div className="mt-2 text-[13.5px] tracking-[0.08em] text-white/55">多账号 WhatsApp 智能工作台</div>
             </div>
@@ -167,8 +173,13 @@ export function LoginPage({
                   <MessageCircle size={22} className="text-white" />
                 </div>
                 <div>
-                  <div className="text-[20px] font-semibold leading-none tracking-tight">
-                    Web<span className="text-[#25d366]">WS</span>
+                  <div className="flex items-baseline gap-2">
+                    <div className="text-[20px] font-semibold leading-none tracking-tight">
+                      Web<span className="text-[#25d366]">WS</span>
+                    </div>
+                    <span className="rounded border border-white/10 bg-white/[0.06] px-1 py-0.5 font-mono text-[9.5px] leading-none text-white/45">
+                      v{APP_VERSION}
+                    </span>
                   </div>
                   <div className="mt-1 text-[11px] text-white/45">多账号 WhatsApp 工作台</div>
                 </div>

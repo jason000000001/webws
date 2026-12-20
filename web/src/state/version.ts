@@ -10,6 +10,9 @@ export interface VersionInfo {
 declare const __WEBWS_VERSION__: string
 declare const __WEBWS_BUILD_TIME__: string
 
+/** Frontend version compiled into the current build. */
+export const APP_VERSION = typeof __WEBWS_VERSION__ !== 'undefined' ? __WEBWS_VERSION__ : '0.0.0'
+
 export function formatBuildTime(iso?: string): string {
   if (!iso) return ''
   const d = new Date(iso)
