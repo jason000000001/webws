@@ -15,6 +15,7 @@ import { accounts, type AccountView } from '../protocol/accounts'
 import { formatPhone } from '../protocol/normalize'
 import { Avatar, cn, formatFullTime } from './common'
 import { accountNickname, accountStatusInfo, accountTitle, toneText } from './AccountManager'
+import { accountCategory } from './accountStatus'
 
 interface HoverState {
   accountId: string
@@ -87,6 +88,14 @@ export function AccountRail() {
 
   const hoverAccount = hover ? accountsList.find((a) => a.id === hover.accountId) || null : null
 
+  const accountSummary = accountsList.reduce(
+    (acc, a) => {
+      acc[accountCategory(a)] += 1
+      return acc
+    },
+    { online: 0, connecting: 0, offline: 0, banned: 0 },
+  )
+
   const editAccountRemark = async (a: AccountView) => {
     const raw = prompt(`编辑账号备注（${a.name || formatPhone(a.phone || '') || a.id}）`, a.remark || '')
     if (raw === null) return
@@ -103,9 +112,31 @@ export function AccountRail() {
     >
       {/* Top header + add account */}
       <div className="shrink-0 px-3 pb-2 pt-3">
-        <div className="mb-2 flex items-center justify-between gap-2 px-1">
+        <div className="mb-1.5 flex items-center justify-between gap-2 px-1">
           <span className="text-[10.5px] font-medium uppercase tracking-[0.18em] text-[var(--text-muted)]">Accounts</span>
-          <span className="text-[11px] text-[var(--text-muted)]">{accountsList.length} 个账号</span>
+          <span className="text-[11px] text-[var(--text-muted)]">总数 {accountsList.length}</span>
+        </div>
+        <div className="mb-2 grid grid-cols-2 gap-1 px-1 text-[10.5px] leading-none">
+          <span className="flex items-center gap-1.5 rounded-md bg-[var(--bg-input)] px-2 py-1 text-[#10b981]" title={`在线 ${accountSummary.online} 个账号`}>
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#10b981]" />
+            <span className="text-[var(--text-secondary)]">在线</span>
+            <span className="ml-auto font-semibold tabular-nums">{accountSummary.online}</span>
+          </span>
+          <span className="flex items-center gap-1.5 rounded-md bg-[var(--bg-input)] px-2 py-1 text-amber-500" title={`连接中 ${accountSummary.connecting} 个账号`}>
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400" />
+            <span className="text-[var(--text-secondary)]">连接中</span>
+            <span className="ml-auto font-semibold tabular-nums">{accountSummary.connecting}</span>
+          </span>
+          <span className="flex items-center gap-1.5 rounded-md bg-[var(--bg-input)] px-2 py-1 text-[var(--text-secondary)]" title={`离线 ${accountSummary.offline} 个账号`}>
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--text-muted)]" />
+            <span className="text-[var(--text-secondary)]">离线</span>
+            <span className="ml-auto font-semibold tabular-nums">{accountSummary.offline}</span>
+          </span>
+          <span className="flex items-center gap-1.5 rounded-md bg-[var(--bg-input)] px-2 py-1 text-[var(--danger)]" title={`封号 ${accountSummary.banned} 个账号`}>
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-red-500" />
+            <span className="text-[var(--text-secondary)]">封号</span>
+            <span className="ml-auto font-semibold tabular-nums">{accountSummary.banned}</span>
+          </span>
         </div>
         <button
           type="button"

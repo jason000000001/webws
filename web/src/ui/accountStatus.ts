@@ -68,3 +68,14 @@ export const toneText: Record<string, string> = {
   muted: 'text-[var(--text-secondary)]',
   error: 'text-[var(--danger)]',
 }
+
+export type AccountCategory = 'online' | 'connecting' | 'offline' | 'banned'
+
+/** Coarse status bucket used by the account summary counters in the left rail. */
+export function accountCategory(a: AccountView): AccountCategory {
+  const info = accountStatusInfo(a)
+  if (a.closeInfo?.code === 403 || info.label === '已封号') return 'banned'
+  if (a.status === 'connected') return 'online'
+  if (a.status === 'connecting' || a.status === 'loading' || a.status === 'qr' || a.status === 'pairing') return 'connecting'
+  return 'offline'
+}
