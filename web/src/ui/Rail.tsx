@@ -344,6 +344,7 @@ export function AccountRail() {
           <div>
             {accountGroups.map((g) => {
               const list = groupedAccounts.byGroup.get(g.id) || []
+              const unreadTotal = list.reduce((sum, a) => sum + (a.unread || 0), 0)
               return (
                 <div key={g.id} className="mb-1">
                   <div
@@ -362,6 +363,14 @@ export function AccountRail() {
                       <ChevronDown size={14} className="shrink-0 text-[var(--text-secondary)]" />
                     )}
                     <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-[var(--text-primary)]">{g.name}</span>
+                    {unreadTotal > 0 && (
+                      <span
+                        className="flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--accent)] px-1.5 text-[10px] font-semibold leading-none text-white"
+                        title={`未读 ${unreadTotal} 条消息`}
+                      >
+                        {unreadTotal > 99 ? '99+' : unreadTotal}
+                      </span>
+                    )}
                     <span className="shrink-0 text-[11px] tabular-nums text-[var(--text-secondary)]">{list.length}</span>
                   </div>
                   {!g.collapsed &&
@@ -373,7 +382,9 @@ export function AccountRail() {
                 </div>
               )
             })}
-            {groupedAccounts.ungrouped.length > 0 && (
+            {groupedAccounts.ungrouped.length > 0 && (() => {
+              const unreadTotal = groupedAccounts.ungrouped.reduce((sum, a) => sum + (a.unread || 0), 0)
+              return (
               <div className="mb-1">
                 <div
                   role="button"
@@ -390,11 +401,20 @@ export function AccountRail() {
                     <ChevronDown size={14} className="shrink-0 text-[var(--text-secondary)]" />
                   )}
                   <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-[var(--text-secondary)]">未分组</span>
+                  {unreadTotal > 0 && (
+                    <span
+                      className="flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--accent)] px-1.5 text-[10px] font-semibold leading-none text-white"
+                      title={`未读 ${unreadTotal} 条消息`}
+                    >
+                      {unreadTotal > 99 ? '99+' : unreadTotal}
+                    </span>
+                  )}
                   <span className="shrink-0 text-[11px] tabular-nums text-[var(--text-secondary)]">{groupedAccounts.ungrouped.length}</span>
                 </div>
                 {!ungroupedCollapsed && <div className="space-y-1">{groupedAccounts.ungrouped.map(renderAccountRow)}</div>}
               </div>
-            )}
+              )
+            })()}
             <button
               type="button"
               onClick={() => void promptNewGroup()}
