@@ -106,6 +106,7 @@ class AccountManager {
   private lastDeviceFingerprints = new Map<string, string>()
   private restoringDevices = false
   private restoredDevices = false
+  private lastRestoreAttemptAt = 0
 
   async init() {
     if (this.initialized) return
@@ -514,6 +515,8 @@ class AccountManager {
    */
   async restoreFromBackend(force = false): Promise<void> {
     if (this.restoringDevices || (this.restoredDevices && !force)) return
+    if (force && this.restoredDevices && Date.now() - this.lastRestoreAttemptAt < 30000) return
+    this.lastRestoreAttemptAt = Date.now()
     this.restoringDevices = true
     try {
       const list = await fetchBackendDevices()

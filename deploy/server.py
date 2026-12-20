@@ -172,7 +172,7 @@ class Handler(BaseHTTPRequestHandler):
                 resp = e
                 status = e.code
             try:
-                resp_body = resp.read(16 * 1024 * 1024)
+                resp_body = resp.read(256 * 1024 * 1024)
                 resp_headers = resp.headers
             finally:
                 try:
@@ -189,28 +189,41 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             self._send_json(502, {"code": 502, "message": "后端服务不可用：%s" % exc}, {"Access-Control-Allow-Origin": "*"}, head_only=head_only)
 
-    def handle_websocket(self, path: str, query: str):
-        """Tunnel a WebSocket upgrade to the backend service (used for system SSO presence)."""
+    def handle_websocket(self, path: str, query: str, target_url: str = None, forward_path: str = None, override_host: str = None, override_origin: str = None):
+        """Tunnel a WebSocket upgrade to the backend service or an upstream WSS endpoint."""
         if (self.headers.get("Upgrade") or "").lower() != "websocket":
             self._send_json(400, {"code": 400, "message": "WebSocket upgrade required"})
             return
-        target = urllib.parse.urlsplit(BACKEND_BASE)
+        target = urllib.parse.urlsplit(target_url or BACKEND_BASE)
         host = target.hostname or "127.0.0.1"
-        port = target.port or (443 if target.scheme == "https" else 80)
+        use_tls = target.scheme in ("https", "wss")
+        port = target.port or (443 if use_tls else 80)
         try:
-            upstream = socket.create_connection((host, port), timeout=10.0)
+            raw_sock = socket.create_connection((host, port), timeout=10.0)
+            if use_tls:
+                ctx = ssl_ctx or ssl.create_default_context()
+                upstream = ctx.wrap_socket(raw_sock, server_hostname=host)
+            else:
+                upstream = raw_sock
         except Exception as exc:
             self._send_json(502, {"code": 502, "message": "后端 WebSocket 服务不可用：%s" % exc})
             return
         try:
-            req_path = path + (("?" + query) if query else "")
+            req_path = forward_path or (path + (("?" + query) if query else ""))
+            if forward_path and query:
+                req_path = forward_path + "?" + query
             lines = ["GET %s HTTP/1.1" % req_path]
             for h in ("Host", "Upgrade", "Connection", "Sec-WebSocket-Key", "Sec-WebSocket-Version", "Sec-WebSocket-Protocol", "Origin", "Authorization", "Cookie"):
                 v = self.headers.get(h)
-                if v:
-                    if h == "Host":
-                        v = "%s:%d" % (host, port)
-                    lines.append("%s: %s" % (h, v))
+                if not v:
+                    continue
+                if h == "Host":
+                    v = override_host or (host if port in (80, 443) else "%s:%d" % (host, port))
+                elif h == "Origin" and override_origin:
+                    v = override_origin
+                lines.append("%s: %s" % (h, v))
+            if override_origin and not self.headers.get("Origin"):
+                lines.append("Origin: %s" % override_origin)
             lines.append("X-Forwarded-For: %s" % self.client_address[0])
             upstream.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1"))
 
@@ -233,8 +246,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             client_sock = self.connection
-            upstream.settimeout(120.0)
-            client_sock.settimeout(120.0)
+            upstream.settimeout(None)
+            client_sock.settimeout(None)
 
             def pipe(src, dst):
                 try:
@@ -285,6 +298,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(200, load_version(), {"Cache-Control": "no-store"}, head_only=head_only)
             elif path == "/healthz":
                 self._send_bytes(200, b"ok", "text/plain; charset=utf-8", {"Cache-Control": "no-store"}, head_only=head_only)
+            elif path == "/wa-ws":
+                self.handle_websocket(
+                    path,
+                    parsed.query,
+                    target_url="wss://web.whatsapp.com",
+                    forward_path="/ws/chat",
+                    override_host="web.whatsapp.com",
+                    override_origin="https://web.whatsapp.com",
+                )
             elif path.startswith("/ws/"):
                 self.handle_websocket(path, parsed.query)
             else:
@@ -433,6 +455,7 @@ class Handler(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 256
 
 
 if __name__ == "__main__":

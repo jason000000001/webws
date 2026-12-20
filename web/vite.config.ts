@@ -294,6 +294,12 @@ export default defineConfig({
         changeOrigin: true,
         ws: true,
       },
+      '/wa-ws': {
+        target: 'https://web.whatsapp.com',
+        changeOrigin: true,
+        ws: true,
+        rewrite: (p) => p.replace(/^\/wa-ws/, '/ws/chat'),
+      },
     },
   },
   build: {

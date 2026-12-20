@@ -1,6 +1,6 @@
 {
   "name": "web",
-  "version": "0.7.68",
+  "version": "0.7.70",
   "private": true,
   "type": "module",
   "scripts": {

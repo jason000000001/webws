@@ -93,6 +93,58 @@ function vcardFor(name: string, phone: string): string {
 
 const REVOKED_STUB = 1
 
+class AsyncLimiter {
+  private active = 0
+  private queue: Array<() => void> = []
+  constructor(private readonly max: number) {}
+  acquire(): Promise<() => void> {
+    return new Promise((resolve) => {
+      const grant = () => {
+        this.active += 1
+        let released = false
+        resolve(() => {
+          if (released) return
+          released = true
+          this.active -= 1
+          this.pump()
+        })
+      }
+      if (this.active < this.max) grant()
+      else this.queue.push(grant)
+    })
+  }
+  private pump() {
+    while (this.active < this.max && this.queue.length) {
+      const next = this.queue.shift()
+      if (next) next()
+    }
+  }
+}
+
+// Limit simultaneous WhatsApp socket handshakes so importing 100+ accounts does
+// not starve the browser/main thread and leave accounts stuck in "connecting".
+// Browsers/WhatsApp cap simultaneous WebSockets per host/IP around 100.
+// Keep the first 85 accounts on the direct WhatsApp endpoint and relay the rest
+// through our same-origin /wa-ws tunnel so 100+ accounts can stay online.
+const WA_DIRECT_LIMIT = 85
+const directWaAccounts = new Set<string>()
+function waSocketUrlFor(accountId: string): string | undefined {
+  if (directWaAccounts.has(accountId)) return undefined
+  if (directWaAccounts.size < WA_DIRECT_LIMIT) {
+    directWaAccounts.add(accountId)
+    return undefined
+  }
+  const proto = typeof location !== 'undefined' && location.protocol === 'https:' ? 'wss:' : 'ws:'
+  const host = typeof location !== 'undefined' ? location.host : ''
+  return `${proto}//${host}/wa-ws`
+}
+
+const connectLimiter = new AsyncLimiter(8)
+// Heavy post-connect socket queries (blocklist/groups/status/avatar refresh).
+const afterConnectLimiter = new AsyncLimiter(4)
+// Full contact/group/on-demand history sync jobs across accounts.
+const fullSyncLimiter = new AsyncLimiter(3)
+
 export class WaClient {
   constructor(
     public readonly accountId: string,
@@ -113,6 +165,9 @@ export class WaClient {
   private pairingRequested = false
   private manualClose = false
   private loggingOut = false
+  private connectQueued = false
+  private connectSlotRelease: (() => void) | null = null
+  private connectTimeoutTimer: any = null
   private initPromise: Promise<void> | null = null
   private presences = new Map<string, PresenceInfo>()
   private privacyCache: Record<string, string> | null = null
@@ -240,13 +295,68 @@ export class WaClient {
     }
   }
 
+  private releaseConnectSlot() {
+    const release = this.connectSlotRelease
+    this.connectSlotRelease = null
+    if (release) {
+      try {
+        release()
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private clearConnectWatchdog() {
+    if (this.connectTimeoutTimer) {
+      clearTimeout(this.connectTimeoutTimer)
+      this.connectTimeoutTimer = null
+    }
+  }
+
+  private handleConnectTimeout(sock: any) {
+    if (this.sock !== sock) return
+    if (this.snapshot.status !== 'connecting') return
+    this.diag(`connect-timeout account=${this.accountId}`)
+    this.clearConnectWatchdog()
+    this.releaseConnectSlot()
+    this.sock = null
+    try {
+      sock.ev?.removeAllListeners?.('connection.update')
+    } catch {
+      // ignore
+    }
+    try {
+      void sock.end?.(undefined)
+    } catch {
+      // ignore
+    }
+    try {
+      sock.ws?.close?.()
+    } catch {
+      // ignore
+    }
+    const attempt = this.reconnectAttempts + 1
+    this.reconnectAttempts = attempt
+    const retryIn = Math.min(30000, 1000 * attempt) + Math.floor(Math.random() * 2500)
+    this.setSnapshot({
+      status: 'connecting',
+      qr: null,
+      pairingCode: null,
+      error: null,
+      closeInfo: { reason: '连接超时，正在重试', attempt, at: Date.now(), retryAt: Date.now() + retryIn },
+    })
+    this.scheduleReconnect(retryIn)
+  }
+
   /** Start the connection (shows QR or uses saved credentials). */
   async connect(opts: { pairingPhone?: string } = {}) {
+    if (this.connectQueued) return
     if (!this.B || !this.auth) {
       await this.init()
     }
     if (!this.B || !this.auth) return
-    if (this.sock) return
+    if (this.sock || this.connectQueued) return
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null
@@ -257,6 +367,22 @@ export class WaClient {
     // keep any closeInfo while reconnecting so the UI can show why we are reconnecting
     this.setSnapshot({ status: 'connecting', qr: null, pairingCode: null, error: null })
 
+    this.connectQueued = true
+    let release: () => void
+    try {
+      release = await connectLimiter.acquire()
+    } catch (err) {
+      this.connectQueued = false
+      console.warn('[client] connect limiter failed', err)
+      return
+    }
+    this.connectQueued = false
+    if (this.manualClose || this.sock) {
+      release()
+      return
+    }
+    this.connectSlotRelease = release
+
     const B = this.B!
     try {
       // APP-imported accounts are the phone's primary device (device id 0).
@@ -265,7 +391,9 @@ export class WaClient {
       const credMeId = String(this.auth!.state.creds?.me?.id || '')
       const meMatch = /^(\d+)(?::(\d+))?@/.exec(credMeId)
       const isPrimaryDevice = !!meMatch && (!meMatch[2] || meMatch[2] === '0')
+      const waWsUrl = waSocketUrlFor(this.accountId)
       const sock = B.makeWASocket({
+        ...(waWsUrl ? { waWebSocketUrl: waWsUrl } : {}),
         version: isPrimaryDevice ? [2, 26, 41] : (B.DEFAULT_CONNECTION_CONFIG as any).version,
         auth: {
           creds: this.auth!.state.creds,
@@ -294,7 +422,11 @@ export class WaClient {
       } as any)
       this.sock = sock
       this.attachSocketHandlers(sock)
+      this.clearConnectWatchdog()
+      this.connectTimeoutTimer = setTimeout(() => this.handleConnectTimeout(sock), 30000)
     } catch (err: any) {
+      this.releaseConnectSlot()
+      this.clearConnectWatchdog()
       console.error('[client] failed to create socket', err)
       const message = String(err?.message || err)
       const attempt = this.reconnectAttempts + 1
@@ -375,6 +507,8 @@ export class WaClient {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null
     }
+    this.clearConnectWatchdog()
+    this.releaseConnectSlot()
     this.endHistorySync()
     const sock = this.sock
     this.sock = null
@@ -410,6 +544,8 @@ export class WaClient {
   }
 
   private destroySocket() {
+    this.clearConnectWatchdog()
+    this.releaseConnectSlot()
     const sock = this.sock
     this.sock = null
     if (sock) {
@@ -990,6 +1126,11 @@ export class WaClient {
       }
     }
 
+    if (connection === 'open' || connection === 'close') {
+      this.clearConnectWatchdog()
+      this.releaseConnectSlot()
+    }
+
     if (connection === 'open') {
       this.reconnectAttempts = 0
       this.pairPhone = null
@@ -1076,7 +1217,7 @@ export class WaClient {
       // jitter avoids reconnect storms when the network is flapping.
       const attempt = this.reconnectAttempts + 1
       this.reconnectAttempts = attempt
-      const retryIn = statusCode === 515 ? 200 : Math.min(30000, Math.round(900 * Math.pow(1.7, Math.min(attempt - 1, 6)) + Math.random() * 400))
+      const retryIn = statusCode === 515 ? 200 : Math.min(35000, Math.round(900 * Math.pow(1.7, Math.min(attempt - 1, 6)) + Math.random() * 3000))
       const closeInfo: ConnectionCloseInfo = {
         code: statusCode,
         reason: closed.text,
@@ -1101,6 +1242,8 @@ export class WaClient {
   }
 
   private async afterConnect(sock: any) {
+    const releaseConnectWork = await afterConnectLimiter.acquire()
+    try {
     // History sync starts asynchronously; the "syncing" banner only shows while
     // chunks are actually arriving (see touchHistorySync).
     this.syncProgress = { active: false, done: false }
@@ -1162,6 +1305,9 @@ export class WaClient {
     // Restored accounts (e.g. credentials pulled from backend in a new browser)
     // need one explicit sync request for contacts, groups and chat history.
     void this.postConnectSync(sock)
+    } finally {
+      releaseConnectWork()
+    }
   }
 
   private async postConnectSync(sock: any) {
@@ -1240,6 +1386,15 @@ export class WaClient {
    * then pull recent on-demand history for known chats/contacts/groups.
    */
   private async performFullWhatsAppSync(sock: any) {
+    const release = await fullSyncLimiter.acquire()
+    try {
+      await this.performFullWhatsAppSyncInner(sock)
+    } finally {
+      release()
+    }
+  }
+
+  private async performFullWhatsAppSyncInner(sock: any) {
     try {
       console.log('[client] requesting full WhatsApp sync', this.accountId)
       // 1) Force a fresh app-state snapshot (contacts, archive/mute/pin chat state).
