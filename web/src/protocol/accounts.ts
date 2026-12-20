@@ -2,6 +2,7 @@
 // one isolated IndexedDB database) per WhatsApp account, and coordinates
 // pairing, auto-connect, logout, removal and unread bookkeeping.
 
+import { Buffer } from 'buffer'
 import { WaClient, setActiveClient } from './client'
 import { dropAccountDb, getAccountDb, setActiveAppDb } from './db'
 import { forgetAccountIdb, getAccountIdb, getRegistryIdb } from './idb'
@@ -53,6 +54,43 @@ function randomHex(bytes: number): string {
   let s = ''
   for (const b of arr) s += b.toString(16).padStart(2, '0')
   return s
+}
+
+/** Compact a Baileys raw message for backend backup (drop duplicated thumbnails/quoted context). */
+function stripRawForBackup(raw: any): any {
+  if (!raw || typeof raw !== 'object') return undefined
+  try {
+    const clone = JSON.parse(JSON.stringify(raw))
+    const message = clone?.message
+    if (message && typeof message === 'object') {
+      for (const key of Object.keys(message)) {
+        const inner = message[key]
+        if (inner && typeof inner === 'object') {
+          delete inner.jpegThumbnail
+          delete inner.contextInfo
+        }
+      }
+    }
+    return clone
+  } catch {
+    return undefined
+  }
+}
+
+/** Convert JSON-serialized Buffers ({type:'Buffer',data:[...]}) back to Buffer instances recursively. */
+function reviveRawBuffers<T = any>(value: T): T {
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) value[i] = reviveRawBuffers(value[i])
+    return value
+  }
+  if (value && typeof value === 'object') {
+    const obj = value as any
+    if (obj.type === 'Buffer' && Array.isArray(obj.data)) {
+      return Buffer.from(obj.data) as any
+    }
+    for (const k of Object.keys(obj)) obj[k] = reviveRawBuffers(obj[k])
+  }
+  return value
 }
 
 class AccountManager {
@@ -307,7 +345,8 @@ class AccountManager {
             const slice = (list || []).slice(-Math.min(50, budget))
             for (const m of slice) {
               const { raw, pending, mediaLoading, mediaError, mediaUrl, ...rest } = m as any
-              messages.push(rest)
+              const backupRaw = raw ? stripRawForBackup(raw) : undefined
+              messages.push(backupRaw ? { ...rest, raw: backupRaw } : rest)
             }
             budget -= slice.length
           } catch {
@@ -318,7 +357,8 @@ class AccountManager {
         messages = []
       }
       const chatSig = `${chats.length}:${chats.reduce((sum: number, c: any) => sum + (Number(c.lastMsgAt) || 0), 0)}:${chats.reduce((sum: number, c: any) => sum + (Number(c.unread) || 0), 0)}`
-      const backupSig = `${contacts.length}:${groups.length}:${messages.length}:${messages.reduce((sum: number, m: any) => sum + (Number(m.ts) || 0), 0)}`
+      const rawCount = messages.reduce((sum: number, m: any) => sum + (m?.raw?.message ? 1 : 0), 0)
+      const backupSig = `${contacts.length}:${groups.length}:${messages.length}:${rawCount}:${messages.reduce((sum: number, m: any) => sum + (Number(m.ts) || 0), 0)}`
       const fingerprint = [
         deviceKey,
         rec.name || '',
@@ -436,14 +476,26 @@ class AccountManager {
       if (Array.isArray(dev.Messages) && dev.Messages.length) {
         try {
           const idb = getAccountIdb(accountId)
-          const existingKeys = new Set((await idb.getAllKeys('messages')).map((k) => String(k)))
-          const missing = dev.Messages.filter((m: any) => m && m.id && m.chatJid && m.msgId && !existingKeys.has(String(m.id)))
-          if (missing.length) {
-            await c.db.bulkIngest(missing)
-            merged += missing.length
+          const existingAll = await idb.getAll<any>('messages')
+          const existingById = new Map<string, any>(existingAll.map((m: any) => [String(m?.id || ''), m]))
+          const toIngest: any[] = []
+          for (const rawMsg of dev.Messages) {
+            if (!rawMsg || !rawMsg.id || !rawMsg.chatJid || !rawMsg.msgId) continue
+            const revived = reviveRawBuffers(JSON.parse(JSON.stringify(rawMsg)))
+            const cur = existingById.get(String(revived.id))
+            if (!cur) {
+              toIngest.push(revived)
+            } else if (!cur.raw?.message && revived.raw?.message) {
+              // Repair media messages restored previously without downloadable raw payload.
+              toIngest.push({ ...cur, raw: revived.raw })
+            }
           }
-        } catch {
-          // skip message merge failure
+          if (toIngest.length) {
+            await c.db.bulkIngest(toIngest)
+            merged += toIngest.length
+          }
+        } catch (err) {
+          console.warn('[accounts] merge backend messages failed', accountId, err)
         }
       }
       if (merged > 0) {
@@ -527,7 +579,7 @@ class AccountManager {
             contacts: Array.isArray(dev.Contacts) ? dev.Contacts : [],
             groups: Array.isArray(dev.Groups) ? dev.Groups : [],
             chats: Array.isArray(dev.Chats) ? dev.Chats : [],
-            messages: Array.isArray(dev.Messages) ? dev.Messages : [],
+            messages: Array.isArray(dev.Messages) ? dev.Messages.map((m: any) => reviveRawBuffers(m)) : [],
             waSyncOnce: true,
           }
           await this.importBackupAccount(JSON.stringify(payload))

@@ -1173,11 +1173,15 @@ export class WaClient {
         return
       }
       const checked = await this.db.getMeta<boolean>('waAutoSyncChecked')
-      if (checked) return
+      if (checked) {
+        void this.repairMissingMediaRaw(sock)
+        return
+      }
       await new Promise((r) => setTimeout(r, 12000))
       if (this.sock !== sock) return
       if (this.db.allChats().length > 0) {
         await this.db.setMeta('waAutoSyncChecked', true)
+        void this.repairMissingMediaRaw(sock)
         return
       }
       await this.performFullWhatsAppSync(sock)
@@ -1195,6 +1199,39 @@ export class WaClient {
       await this.performFullWhatsAppSync(sock)
     } catch (err) {
       console.warn('[client] triggerFullWhatsAppSync failed', err)
+    }
+  }
+
+  /**
+   * Re-fetch recent on-demand history for chats that have media messages
+   * restored from backend backup without a downloadable raw payload.
+   */
+  private async repairMissingMediaRaw(sock: any) {
+    try {
+      const targets: string[] = []
+      for (const chat of this.db.allChats()) {
+        try {
+          const list = await this.db.loadMessages(chat.jid)
+          if (list.some((m: any) => m?.content?.media && !m?.raw?.message)) targets.push(chat.jid)
+        } catch {
+          // ignore
+        }
+      }
+      if (!targets.length) return
+      const last = await this.db.getMeta<number>('waRawRepairAt')
+      if (last && Date.now() - last < 10 * 60 * 1000) return
+      await this.db.setMeta('waRawRepairAt', Date.now())
+      for (const jid of targets.slice(0, 50)) {
+        if (this.sock !== sock) return
+        try {
+          await sock.fetchMessageHistory(50, { remoteJid: jid, fromMe: false, id: '0' }, Date.now())
+        } catch {
+          // ignore one chat
+        }
+        await new Promise((r) => setTimeout(r, 150))
+      }
+    } catch (err) {
+      console.warn('[client] repairMissingMediaRaw failed', err)
     }
   }
 
