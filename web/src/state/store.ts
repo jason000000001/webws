@@ -5,7 +5,7 @@
 // opened in chat view, set through accounts.activate().
 
 import { create } from 'zustand'
-import { accounts, type AccountView } from '../protocol/accounts'
+import { accounts, type AccountGroup, type AccountView } from '../protocol/accounts'
 import { db, type DbEvent } from '../protocol/db'
 import { wa, type WaClient } from '../protocol/client'
 import { previewText } from '../protocol/normalize'
@@ -77,6 +77,7 @@ interface UiState {
   tabRole: TabRole
   view: 'accounts' | 'chats'
   accounts: AccountView[]
+  accountGroups: AccountGroup[]
   selectedAccountId: string | null
   activeAccountId: string | null
 
@@ -126,6 +127,11 @@ interface UiState {
   reconnectAccount: (id: string) => Promise<void>
   logoutAccount: (id: string) => Promise<void>
   removeAccount: (id: string) => Promise<void>
+  createAccountGroup: (name: string) => Promise<AccountGroup | null>
+  renameAccountGroup: (id: string, name: string) => Promise<void>
+  deleteAccountGroup: (id: string) => Promise<void>
+  moveAccountToGroup: (accountId: string, groupId: string | null) => Promise<void>
+  toggleAccountGroupCollapsed: (id: string) => Promise<void>
 
   refreshChats: () => Promise<void>
   refreshStatuses: () => Promise<void>
@@ -230,6 +236,7 @@ export const useUi = create<UiState>((set, get) => ({
   tabRole: 'leader',
   view: 'accounts',
   accounts: [],
+  accountGroups: [],
   selectedAccountId: null,
   activeAccountId: null,
 
@@ -278,7 +285,52 @@ export const useUi = create<UiState>((set, get) => ({
 
   // ------------------------------------------------------------------ accounts
   refreshAccounts: () => {
-    set({ accounts: accounts.listViews() })
+    set({ accounts: accounts.listViews(), accountGroups: accounts.listAccountGroups() })
+  },
+
+  createAccountGroup: async (name) => {
+    try {
+      const g = await accounts.createAccountGroup(name)
+      set({ accountGroups: accounts.listAccountGroups() })
+      return g
+    } catch (err: any) {
+      get().toast(err?.message || '新建分组失败', 'error')
+      return null
+    }
+  },
+  renameAccountGroup: async (id, name) => {
+    try {
+      await accounts.renameAccountGroup(id, name)
+      set({ accountGroups: accounts.listAccountGroups() })
+    } catch (err: any) {
+      get().toast(err?.message || '重命名分组失败', 'error')
+    }
+  },
+  deleteAccountGroup: async (id) => {
+    try {
+      await accounts.deleteAccountGroup(id)
+      set({ accountGroups: accounts.listAccountGroups(), accounts: accounts.listViews() })
+    } catch (err: any) {
+      get().toast(err?.message || '删除分组失败', 'error')
+    }
+  },
+  moveAccountToGroup: async (accountId, groupId) => {
+    try {
+      await accounts.setAccountCustomGroup(accountId, groupId)
+      set({ accounts: accounts.listViews(), accountGroups: accounts.listAccountGroups() })
+    } catch (err: any) {
+      get().toast(err?.message || '移动分组失败', 'error')
+    }
+  },
+  toggleAccountGroupCollapsed: async (id) => {
+    try {
+      const target = get().accountGroups.find((g) => g.id === id)
+      if (!target) return
+      await accounts.setAccountGroupCollapsed(id, !target.collapsed)
+      set({ accountGroups: accounts.listAccountGroups() })
+    } catch (err: any) {
+      get().toast(err?.message || '更新分组失败', 'error')
+    }
   },
 
   selectAccount: (id) => set({ selectedAccountId: id }),

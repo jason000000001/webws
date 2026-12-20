@@ -14,6 +14,7 @@ import {
   Smartphone,
   Users,
   ChevronRight,
+  ChevronDown,
   AlertCircle,
   Search,
   X,
@@ -22,9 +23,13 @@ import {
   Contact,
   Megaphone,
   Pencil,
+  Folder,
+  FolderPlus,
+  FolderMinus,
+  FolderInput,
 } from 'lucide-react'
 import { useUi } from '../state/store'
-import { accounts, type AccountView } from '../protocol/accounts'
+import { accounts, type AccountGroup, type AccountView } from '../protocol/accounts'
 import { formatPhone } from '../protocol/normalize'
 import { Avatar, IconBtn, cn, formatFullTime } from './common'
 import { ContextMenu, type MenuItem } from './ContextMenu'
@@ -64,6 +69,12 @@ function useAccountActions() {
   const removeAccount = useUi((s) => s.removeAccount)
   const setModal = useUi((s) => s.setModal)
   const toast = useUi((s) => s.toast)
+  const accountGroups = useUi((s) => s.accountGroups)
+  const createAccountGroup = useUi((s) => s.createAccountGroup)
+  const renameAccountGroup = useUi((s) => s.renameAccountGroup)
+  const deleteAccountGroup = useUi((s) => s.deleteAccountGroup)
+  const moveAccountToGroup = useUi((s) => s.moveAccountToGroup)
+  const toggleAccountGroupCollapsed = useUi((s) => s.toggleAccountGroupCollapsed)
   const exportAccount = async (a: AccountView) => {
     try {
       const { filename, text } = await accounts.exportAccount(a.id)
@@ -90,6 +101,52 @@ function useAccountActions() {
     await accounts.setAccountRemark(a.id, raw)
     toast(raw.trim() ? '账号备注已更新' : '已清除账号备注', 'success')
   }
+  const promptNewGroup = async (moveAccountId?: string) => {
+    const raw = prompt('新建账号分组名称')
+    if (raw === null) return
+    const name = raw.trim()
+    if (!name) {
+      toast('分组名称不能为空', 'error')
+      return
+    }
+    const g = await createAccountGroup(name)
+    if (!g) return
+    if (moveAccountId) {
+      await moveAccountToGroup(moveAccountId, g.id)
+      toast(`已移动到「${g.name}」`, 'success')
+    } else {
+      toast(`已创建分组「${g.name}」`, 'success')
+    }
+  }
+  const groupMenuItems = (group: AccountGroup): MenuItem[] => [
+    {
+      label: '重命名分组',
+      icon: <Pencil size={16} />,
+      onClick: () => {
+        const raw = prompt('重命名分组', group.name)
+        if (raw === null) return
+        const name = raw.trim()
+        if (!name || name === group.name) return
+        void renameAccountGroup(group.id, name)
+      },
+    },
+    {
+      label: group.collapsed ? '展开分组' : '折叠分组',
+      icon: <Folder size={16} />,
+      onClick: () => void toggleAccountGroupCollapsed(group.id),
+    },
+    { divider: true },
+    {
+      label: '删除分组',
+      icon: <Trash2 size={16} />,
+      danger: true,
+      onClick: () => {
+        if (confirm(`删除分组「${group.name}」？分组内的账号将移到「未分组」`)) void deleteAccountGroup(group.id)
+      },
+    },
+    { divider: true },
+    { label: '+ 新建分组', icon: <FolderPlus size={16} />, onClick: () => void promptNewGroup() },
+  ]
   const menuItems = (a: AccountView): MenuItem[] => {
     const items: MenuItem[] = []
     const loggedOut = a.loggedOut || a.status === 'logged_out'
@@ -100,13 +157,33 @@ function useAccountActions() {
       items.push({ label: '重新连接', icon: <RefreshCw size={16} />, onClick: () => void reconnectAccount(a.id) })
     }
     items.push({ label: '编辑备注', icon: <Pencil size={16} />, onClick: () => void editRemark(a) })
+    items.push({ divider: true })
+    for (const g of accountGroups) {
+      items.push({ label: `移到「${g.name}」`, icon: <FolderInput size={16} />, onClick: () => void moveAccountToGroup(a.id, g.id) })
+    }
+    if (a.customGroupId) {
+      items.push({ label: '移除分组', icon: <FolderMinus size={16} />, onClick: () => void moveAccountToGroup(a.id, null) })
+    }
+    items.push({ label: '+ 新建分组', icon: <FolderPlus size={16} />, onClick: () => void promptNewGroup(a.id) })
+    items.push({ divider: true })
     items.push({ label: '导出账号', icon: <Download size={16} />, onClick: () => void exportAccount(a) })
     items.push({ divider: true })
     items.push({ label: '退出登录', icon: <LogOut size={16} />, onClick: () => confirmLogout(a) })
     items.push({ label: '删除账号', icon: <Trash2 size={16} />, danger: true, onClick: () => confirmRemove(a) })
     return items
   }
-  return { enterChats, startReauth, reconnectAccount, confirmLogout, confirmRemove, exportAccount, editRemark, menuItems }
+  return {
+    enterChats,
+    startReauth,
+    reconnectAccount,
+    confirmLogout,
+    confirmRemove,
+    exportAccount,
+    editRemark,
+    menuItems,
+    promptNewGroup,
+    groupMenuItems,
+  }
 }
 
 /** Second column when the "账号" rail section is active: account list + add account */
@@ -115,9 +192,13 @@ export function AccountsListColumn() {
   const selectedId = useUi((s) => s.selectedAccountId)
   const selectAccount = useUi((s) => s.selectAccount)
   const setModal = useUi((s) => s.setModal)
+  const accountGroups = useUi((s) => s.accountGroups)
+  const toggleAccountGroupCollapsed = useUi((s) => s.toggleAccountGroupCollapsed)
   const [query, setQuery] = useState('')
   const [menu, setMenu] = useState<{ x: number; y: number; account: AccountView } | null>(null)
-  const { enterChats, menuItems } = useAccountActions()
+  const [menuGroup, setMenuGroup] = useState<{ group: AccountGroup; x: number; y: number } | null>(null)
+  const [ungroupedCollapsed, setUngroupedCollapsed] = useState(false)
+  const { enterChats, menuItems, promptNewGroup, groupMenuItems } = useAccountActions()
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -127,6 +208,74 @@ export function AccountsListColumn() {
       return title.includes(q) || (a.phone || '').includes(q) || (a.jid || '').toLowerCase().includes(q)
     })
   }, [accountsList, query])
+
+  const groupedAccounts = useMemo(() => {
+    const byGroup = new Map<string, AccountView[]>()
+    for (const g of accountGroups) byGroup.set(g.id, [])
+    const ungrouped: AccountView[] = []
+    for (const a of filtered) {
+      const gid = a.customGroupId
+      if (gid && byGroup.has(gid)) byGroup.get(gid)!.push(a)
+      else ungrouped.push(a)
+    }
+    return { byGroup, ungrouped }
+  }, [filtered, accountGroups])
+
+  const renderAccountRow = (a: AccountView) => {
+    const info = accountStatusInfo(a)
+    const active = a.id === selectedId
+    const title = accountTitle(a)
+    return (
+      <li key={a.id}>
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => selectAccount(a.id)}
+          onDoubleClick={() => enterChats(a)}
+          onContextMenu={(e) => {
+            e.preventDefault()
+            setMenu({ x: e.clientX, y: e.clientY, account: a })
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') selectAccount(a.id)
+          }}
+          className={cn(
+            'group flex cursor-pointer items-center gap-3 rounded-2xl border px-3 py-3 text-left transition-colors',
+            active ? 'border-[var(--accent)]/20 bg-[var(--accent-soft)]' : 'border-transparent hover:bg-[var(--bg-hover)]',
+          )}
+        >
+          <div className="relative shrink-0">
+            <Avatar jid={a.jid || a.id} name={accountNickname(a)} url={a.avatar} size={46} />
+            <span className={cn('absolute -bottom-0.5 -right-0.5 h-3.5 w-3.5 rounded-full border-2 border-[var(--bg-panel)]', info.dot)} />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <span className="truncate text-[14.5px] font-medium">{title}</span>
+              {a.unread > 0 && (
+                <span className="ml-auto flex h-[19px] min-w-[19px] shrink-0 items-center justify-center rounded-full bg-[var(--accent)] px-1.5 text-[11px] font-semibold text-white">
+                  {a.unread > 99 ? '99+' : a.unread}
+                </span>
+              )}
+            </div>
+            <div className={cn('mt-0.5 truncate text-[12px]', toneText[info.tone])}>{info.label}</div>
+            {a.phone && <div className="mt-0.5 truncate text-[11.5px] text-[var(--text-muted)]">{formatPhone(a.phone)}</div>}
+          </div>
+          <button
+            type="button"
+            className="rounded-full p-1.5 text-[var(--text-muted)] opacity-0 transition-opacity hover:bg-[var(--bg-active)] group-hover:opacity-100"
+            onClick={(e) => {
+              e.stopPropagation()
+              const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
+              setMenu({ x: r.right - 195, y: r.bottom + 4, account: a })
+            }}
+            aria-label="账号操作"
+          >
+            <MoreVertical size={17} />
+          </button>
+        </div>
+      </li>
+    )
+  }
 
   const openAdd = () => setModal({ type: 'addAccount' })
   const online = accountsList.filter((a) => a.status === 'connected').length
@@ -199,7 +348,17 @@ export function AccountsListColumn() {
       {/* list */}
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-3 pb-2">
         <div className="mb-2 flex items-center justify-between px-2 pt-1">
-          <span className="text-[12.5px] text-[var(--text-secondary)]">已登录账号</span>
+          <span className="flex items-center gap-1.5">
+            <span className="text-[12.5px] text-[var(--text-secondary)]">已登录账号</span>
+            <button
+              type="button"
+              onClick={() => void promptNewGroup()}
+              title="新建账号分组"
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <FolderPlus size={13} /> 新建分组
+            </button>
+          </span>
           <span className="flex items-center gap-1.5 text-[11.5px] text-[var(--text-muted)]">
             <span className={cn('h-1.5 w-1.5 rounded-full', online ? 'bg-[#10b981]' : 'bg-[var(--text-muted)]')} />
             {online ? `实时 · ${online} 在线` : `${accountsList.length} 个账号`}
@@ -218,64 +377,68 @@ export function AccountsListColumn() {
           </div>
         ) : filtered.length === 0 ? (
           <div className="px-3 py-8 text-center text-[13px] text-[var(--text-secondary)]">没有匹配的账号</div>
-        ) : (
-          <ul className="space-y-1">
-            {filtered.map((a) => {
-              const info = accountStatusInfo(a)
-              const active = a.id === selectedId
-              const title = accountTitle(a)
+        ) : accountGroups.length > 0 ? (
+          <div className="space-y-1.5">
+            {accountGroups.map((g) => {
+              const list = groupedAccounts.byGroup.get(g.id) || []
+              if (query.trim() && !list.length) return null
               return (
-                <li key={a.id}>
+                <div key={g.id}>
                   <div
                     role="button"
                     tabIndex={0}
-                    onClick={() => selectAccount(a.id)}
-                    onDoubleClick={() => enterChats(a)}
+                    onClick={() => void toggleAccountGroupCollapsed(g.id)}
                     onContextMenu={(e) => {
                       e.preventDefault()
-                      setMenu({ x: e.clientX, y: e.clientY, account: a })
+                      setMenuGroup({ group: g, x: e.clientX, y: e.clientY })
                     }}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter') selectAccount(a.id)
+                      if (e.key === 'Enter') void toggleAccountGroupCollapsed(g.id)
                     }}
-                    className={cn(
-                      'group flex cursor-pointer items-center gap-3 rounded-2xl border px-3 py-3 text-left transition-colors',
-                      active ? 'border-[var(--accent)]/20 bg-[var(--accent-soft)]' : 'border-transparent hover:bg-[var(--bg-hover)]',
-                    )}
+                    className="flex cursor-pointer select-none items-center gap-1.5 rounded-xl px-2 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
                   >
-                    <div className="relative shrink-0">
-                      <Avatar jid={a.jid || a.id} name={accountNickname(a)} url={a.avatar} size={46} />
-                      <span className={cn('absolute -bottom-0.5 -right-0.5 h-3.5 w-3.5 rounded-full border-2 border-[var(--bg-panel)]', info.dot)} />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <span className="truncate text-[14.5px] font-medium">{title}</span>
-                        {a.unread > 0 && (
-                          <span className="ml-auto flex h-[19px] min-w-[19px] shrink-0 items-center justify-center rounded-full bg-[var(--accent)] px-1.5 text-[11px] font-semibold text-white">
-                            {a.unread > 99 ? '99+' : a.unread}
-                          </span>
-                        )}
-                      </div>
-                      <div className={cn('mt-0.5 truncate text-[12px]', toneText[info.tone])}>{info.label}</div>
-                      {a.phone && <div className="mt-0.5 truncate text-[11.5px] text-[var(--text-muted)]">{formatPhone(a.phone)}</div>}
-                    </div>
-                    <button
-                      type="button"
-                      className="rounded-full p-1.5 text-[var(--text-muted)] opacity-0 transition-opacity hover:bg-[var(--bg-active)] group-hover:opacity-100"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
-                        setMenu({ x: r.right - 195, y: r.bottom + 4, account: a })
-                      }}
-                      aria-label="账号操作"
-                    >
-                      <MoreVertical size={17} />
-                    </button>
+                    {g.collapsed ? (
+                      <ChevronRight size={15} className="shrink-0 text-[var(--text-secondary)]" />
+                    ) : (
+                      <ChevronDown size={15} className="shrink-0 text-[var(--text-secondary)]" />
+                    )}
+                    <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--text-primary)]">{g.name}</span>
+                    <span className="shrink-0 text-[11.5px] tabular-nums text-[var(--text-secondary)]">{list.length}</span>
                   </div>
-                </li>
+                  {!g.collapsed &&
+                    (list.length > 0 ? (
+                      <ul className="space-y-1">{list.map(renderAccountRow)}</ul>
+                    ) : (
+                      <div className="px-8 py-1.5 text-[12px] text-[var(--text-muted)]">空分组</div>
+                    ))}
+                </div>
               )
             })}
-          </ul>
+            {groupedAccounts.ungrouped.length > 0 && (
+              <div>
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setUngroupedCollapsed((v) => !v)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') setUngroupedCollapsed((v) => !v)
+                  }}
+                  className="flex cursor-pointer select-none items-center gap-1.5 rounded-xl px-2 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                >
+                  {ungroupedCollapsed ? (
+                    <ChevronRight size={15} className="shrink-0 text-[var(--text-secondary)]" />
+                  ) : (
+                    <ChevronDown size={15} className="shrink-0 text-[var(--text-secondary)]" />
+                  )}
+                  <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--text-secondary)]">未分组</span>
+                  <span className="shrink-0 text-[11.5px] tabular-nums text-[var(--text-secondary)]">{groupedAccounts.ungrouped.length}</span>
+                </div>
+                {!ungroupedCollapsed && <ul className="space-y-1">{groupedAccounts.ungrouped.map(renderAccountRow)}</ul>}
+              </div>
+            )}
+          </div>
+        ) : (
+          <ul className="space-y-1">{filtered.map(renderAccountRow)}</ul>
         )}
 
         {accountsList.length > 0 && (
@@ -315,6 +478,14 @@ export function AccountsListColumn() {
       </div>
 
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu.account)} onClose={() => setMenu(null)} />}
+      {menuGroup && (
+        <ContextMenu
+          x={menuGroup.x}
+          y={menuGroup.y}
+          items={groupMenuItems(menuGroup.group)}
+          onClose={() => setMenuGroup(null)}
+        />
+      )}
     </div>
   )
 }
@@ -432,6 +603,8 @@ function AccountDetail({
 }) {
   const info = accountStatusInfo(a)
   const title = accountTitle(a)
+  const accountGroups = useUi((s) => s.accountGroups)
+  const groupName = accountGroups.find((g) => g.id === a.customGroupId)?.name || '未分组'
   const loggedOut = a.loggedOut || a.status === 'logged_out'
   return (
     <div className="w-full max-w-[560px]">
@@ -469,6 +642,7 @@ function AccountDetail({
               </button>
             </span>
           </div>
+          <InfoRow label="分组" value={groupName} />
           <InfoRow label="账号标识" value={a.jid || a.id} mono />
           <InfoRow label="未读消息" value={a.unread ? `${a.unread} 条` : '无'} />
           <InfoRow label="添加时间" value={a.addedAt ? formatFullTime(Math.floor(a.addedAt / 1000)) : '—'} />

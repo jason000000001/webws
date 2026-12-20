@@ -35,9 +35,18 @@ export interface AccountRecord {
   avatar?: string | null
   /** Local user-defined remark for this account/device (shown as "昵称（备注）"). */
   remark?: string
+  /** Local custom account-group id assigned via the account list. */
+  customGroupId?: string
   addedAt: number
   lastConnectedAt?: number
   loggedOut?: boolean
+}
+
+export interface AccountGroup {
+  id: string
+  name: string
+  collapsed?: boolean
+  createdAt: number
 }
 
 export interface AccountView extends AccountRecord {
@@ -95,6 +104,7 @@ function reviveRawBuffers<T = any>(value: T): T {
 
 class AccountManager {
   private records = new Map<string, AccountRecord>()
+  private accountGroups: AccountGroup[] = []
   private clients = new Map<string, WaClient>()
   private snapshots = new Map<string, ConnectionSnapshot>()
   private changeListeners = new Set<() => void>()
@@ -126,6 +136,12 @@ class AccountManager {
           if (r.name && r.phone && r.name === `+${r.phone}`) r.name = undefined
           this.records.set(r.id, r)
         }
+      }
+      const storedGroups = await reg.get<AccountGroup[]>('kv', 'accountGroups')
+      if (Array.isArray(storedGroups)) {
+        this.accountGroups = storedGroups
+          .filter((g) => g && typeof g.id === 'string' && typeof g.name === 'string' && g.name.trim())
+          .map((g) => ({ id: g.id, name: g.name.trim().slice(0, 40), collapsed: !!g.collapsed, createdAt: Number(g.createdAt) || Date.now() }))
       }
     } catch (err) {
       console.error('[accounts] failed to load registry', err)
@@ -230,6 +246,69 @@ class AccountManager {
     const clean = String(remark ?? '').replace(/\s+/g, ' ').trim().slice(0, 60)
     await this.saveRecord({ ...rec, remark: clean || undefined })
     void this.syncDeviceToBackend(accountId)
+  }
+
+  // ------------------------------------------------------------------ custom account groups
+  listAccountGroups(): AccountGroup[] {
+    return this.accountGroups.map((g) => ({ ...g }))
+  }
+
+  private async saveAccountGroups(groups: AccountGroup[]): Promise<void> {
+    this.accountGroups = groups
+    try {
+      await getRegistryIdb().put('kv', groups, 'accountGroups')
+    } catch (err) {
+      console.error('[accounts] failed to save account groups', err)
+    }
+    this.scheduleEmit()
+  }
+
+  async createAccountGroup(name: string): Promise<AccountGroup> {
+    const clean = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 40)
+    if (!clean) throw new Error('分组名称不能为空')
+    if (this.accountGroups.some((g) => g.name === clean)) throw new Error('同名分组已存在')
+    const group: AccountGroup = {
+      id: `ag_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+      name: clean,
+      collapsed: false,
+      createdAt: Date.now(),
+    }
+    await this.saveAccountGroups([...this.accountGroups, group])
+    return group
+  }
+
+  async renameAccountGroup(id: string, name: string): Promise<void> {
+    const clean = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 40)
+    if (!clean) throw new Error('分组名称不能为空')
+    if (this.accountGroups.some((g) => g.id !== id && g.name === clean)) throw new Error('同名分组已存在')
+    const next = this.accountGroups.map((g) => (g.id === id ? { ...g, name: clean } : g))
+    await this.saveAccountGroups(next)
+  }
+
+  async setAccountGroupCollapsed(id: string, collapsed: boolean): Promise<void> {
+    const next = this.accountGroups.map((g) => (g.id === id ? { ...g, collapsed } : g))
+    await this.saveAccountGroups(next)
+  }
+
+  /** Delete a custom account group; member accounts fall back to "未分组". */
+  async deleteAccountGroup(id: string): Promise<void> {
+    await this.saveAccountGroups(this.accountGroups.filter((g) => g.id !== id))
+    const changed = [...this.records.values()].filter((r) => r.customGroupId === id)
+    for (const rec of changed) {
+      await this.saveRecord({ ...rec, customGroupId: undefined })
+    }
+  }
+
+  /** Move an account into a custom group (or remove it when groupId is null). */
+  async setAccountCustomGroup(accountId: string, groupId: string | null): Promise<void> {
+    const rec = this.records.get(accountId)
+    if (!rec) return
+    let gid: string | undefined
+    if (groupId) {
+      if (this.accountGroups.some((g) => g.id === groupId)) gid = groupId
+    }
+    if ((rec.customGroupId || undefined) === gid) return
+    await this.saveRecord({ ...rec, customGroupId: gid })
   }
 
   private deviceKeyFor(rec: Pick<AccountRecord, 'phone' | 'jid' | 'lid' | 'id'>): string {
