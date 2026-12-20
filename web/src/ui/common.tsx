@@ -207,6 +207,46 @@ export function IconBtn({
   return title ? <Tooltip content={title}>{button}</Tooltip> : button
 }
 
+/** Copy text to clipboard with a fallback for non-secure HTTP origins where navigator.clipboard is unavailable. */
+export async function copyText(text: string): Promise<void> {
+  const value = String(text ?? '')
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(value)
+      return
+    } catch {
+      // fall through to execCommand fallback
+    }
+  }
+  try {
+    window.focus()
+  } catch {
+    // ignore
+  }
+  const ta = document.createElement('textarea')
+  ta.value = value
+  ta.readOnly = true
+  ta.style.position = 'fixed'
+  ta.style.top = '0'
+  ta.style.left = '0'
+  ta.style.width = '1px'
+  ta.style.height = '1px'
+  ta.style.padding = '0'
+  ta.style.border = 'none'
+  ta.style.opacity = '0.01'
+  ta.style.pointerEvents = 'none'
+  document.body.appendChild(ta)
+  try {
+    ta.focus({ preventScroll: true })
+    ta.select()
+    ta.setSelectionRange(0, value.length)
+    const ok = document.execCommand('copy')
+    if (!ok) throw new Error('execCommand copy failed')
+  } finally {
+    document.body.removeChild(ta)
+  }
+}
+
 export function Spinner({ size = 18, className }: { size?: number; className?: string }) {
   return (
     <svg className={cn('animate-spin', className)} width={size} height={size} viewBox="0 0 24 24" fill="none">

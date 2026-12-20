@@ -29,7 +29,7 @@ import { wa } from '../../protocol/client'
 import { getGroupSendRestriction, isGroupAdmin } from '../../protocol/groupPermissions'
 import { formatPhone, jidIsGroup, jidUser, previewText } from '../../protocol/normalize'
 import type { ChatDTO, MessageDTO } from '../../protocol/types'
-import { Avatar, IconBtn, Spinner, cn, formatDayLabel, formatLastSeen, sameDay } from '../common'
+import { Avatar, IconBtn, Spinner, cn, copyText, formatDayLabel, formatLastSeen, sameDay } from '../common'
 import { MessageBubble, SystemMessage } from './MessageBubble'
 import { Composer, emitComposerFiles } from './Composer'
 
@@ -299,7 +299,7 @@ export function ChatView() {
       .join('\n')
     if (!text) return
     try {
-      await navigator.clipboard.writeText(text)
+      await copyText(text)
       toast(`已复制 ${selectedMsgs.length} 条消息`, 'success')
       exitSelect()
     } catch {

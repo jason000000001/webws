@@ -29,7 +29,7 @@ import { wa } from '../protocol/client'
 import { formatPhone, jidIsGroup, jidNormalize, jidUser } from '../protocol/normalize'
 import { formatBytes } from '../protocol/media'
 import type { ChatDTO, ContactDTO, GroupDTO, GroupParticipantDTO, MessageDTO } from '../protocol/types'
-import { Avatar, IconBtn, Modal, Spinner, Toggle, cn, formatFullTime } from './common'
+import { Avatar, IconBtn, Modal, Spinner, Toggle, cn, copyText, formatFullTime } from './common'
 import { ContextMenu, type MenuItem } from './ContextMenu'
 import { AvatarEditorModal } from './modals/AvatarEditorModal'
 import { ContactProfileModal } from './modals/ContactProfileModal'
@@ -485,7 +485,7 @@ function GroupInfo({ chat }: { chat: ChatDTO }) {
   const copyInvite = async () => {
     if (!inviteCode) return
     try {
-      await navigator.clipboard.writeText(`https://chat.whatsapp.com/${inviteCode}`)
+      await copyText(`https://chat.whatsapp.com/${inviteCode}`)
       toast('邀请链接已复制', 'success')
     } catch {
       toast('复制失败', 'error')

@@ -53,7 +53,7 @@ import {
   jidUser,
 } from './bubbleUtils'
 import type { ChatDTO, MessageDTO } from '../../protocol/types'
-import { Avatar, cn, formatMsgTime as fmtMsgTime, nameColor, renderRichText, useInView } from '../common'
+import { Avatar, cn, copyText as copyTextToClipboard, formatMsgTime as fmtMsgTime, nameColor, renderRichText, useInView } from '../common'
 import { ContextMenu, type MenuItem } from '../ContextMenu'
 
 const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏']
@@ -1044,7 +1044,7 @@ export function MessageBubble({ msg, chat, isGroup, flash, selectionMode, select
 
   const copyText = async () => {
     try {
-      await navigator.clipboard.writeText(msg.text || content.text || '')
+      await copyTextToClipboard(msg.text || content.text || '')
       toast('已复制到剪贴板', 'success')
     } catch {
       toast('复制失败', 'error')
