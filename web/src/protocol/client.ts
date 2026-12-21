@@ -3386,6 +3386,8 @@ export class WaClient {
   async updateMyName(name: string): Promise<void> {
     const sock = this.requireSock()
     const B = this.B
+    const clean = String(name ?? '').trim()
+    if (!clean) throw new Error('昵称不能为空')
     const keyReady = async (): Promise<boolean> => {
       const creds = this.auth?.state.creds
       const keyId = creds?.myAppStateKeyId
@@ -3422,55 +3424,130 @@ export class WaClient {
         e.isAppStateKeyMissing = true
         throw e
       }
-      await sock.updateProfileName(name)
+      await sock.updateProfileName(clean)
     }
-    try {
-      await runUpdate()
-    } catch (err: any) {
-      const raw = String(err?.message || '')
-      const missing = err?.isAppStateKeyMissing || err?.data?.isMissingKey || /app.?state key|not present/i.test(raw)
-      if (!missing) throw err
-      // Push name updates go through app-state sync (critical_block). If the key
-      // is not ready yet, resync that collection, ask the phone for the key and
-      // wait briefly, then retry once.
+    // APP/primary-device sessions imported from the 6-segment format do not
+    // carry the phone's app-state sync key. WhatsApp (and the native SDK) accept
+    // the push name through a presence stanza without app-state sync, so use
+    // that fallback instead of failing when the key is unavailable.
+    const updateNameViaPresence = async () => {
       try {
-        await Promise.resolve(sock.resyncAppState?.(['critical_block'], false))
-      } catch (e) {
-        console.warn('[client] resync critical_block failed', e)
+        const creds = this.auth?.state.creds
+        if (creds?.me) creds.me.name = clean
+        await this.auth?.saveCreds().catch(() => {})
+        if (typeof sock.sendPresenceUpdate === 'function') {
+          await sock.sendPresenceUpdate('available')
+        } else if (typeof sock.sendNode === 'function') {
+          await sock.sendNode({ tag: 'presence', attrs: { type: 'available', name: clean } })
+        } else {
+          throw new Error('更新昵称失败')
+        }
+        this.diag(`name-update presence ${clean}`)
+      } catch (err) {
+        console.warn('[client] presence name update failed', err)
+        throw err
       }
-      await requestKey()
-      const deadline = Date.now() + 3000
-      while (Date.now() < deadline && !(await keyReady())) {
-        await new Promise((r) => setTimeout(r, 250))
-      }
+    }
+
+    const hasAppStateKeyId = !!this.auth?.state?.creds?.myAppStateKeyId
+    if (!hasAppStateKeyId) {
+      await updateNameViaPresence()
+    } else {
       try {
         await runUpdate()
-      } catch (err2: any) {
-        const raw2 = String(err2?.message || '')
-        if (err2?.isAppStateKeyMissing || err2?.data?.isMissingKey || /app.?state key|not present/i.test(raw2)) {
-          throw new Error('应用状态同步密钥尚未就绪，请稍后重试（若持续失败可重新扫码登录）')
+      } catch (err: any) {
+        const raw = String(err?.message || '')
+        const missing = err?.isAppStateKeyMissing || err?.data?.isMissingKey || /app.?state key|not present/i.test(raw)
+        if (!missing) throw err
+        // Push name updates go through app-state sync (critical_block). If the key
+        // is not ready yet, resync that collection, ask the phone for the key and
+        // wait briefly, then retry once.
+        try {
+          await Promise.resolve(sock.resyncAppState?.(['critical_block'], false))
+        } catch (e) {
+          console.warn('[client] resync critical_block failed', e)
         }
-        throw err2
+        await requestKey()
+        const deadline = Date.now() + 3000
+        while (Date.now() < deadline && !(await keyReady())) {
+          await new Promise((r) => setTimeout(r, 250))
+        }
+        try {
+          await runUpdate()
+        } catch (err2: any) {
+          const raw2 = String(err2?.message || '')
+          if (err2?.isAppStateKeyMissing || err2?.data?.isMissingKey || /app.?state key|not present/i.test(raw2)) {
+            await updateNameViaPresence()
+          } else {
+            throw err2
+          }
+        }
       }
     }
     const me = this.snapshot.me || this.meFromSocket()
     if (me) {
-      const updated = { ...me, name }
+      const updated = { ...me, name: clean }
       this.setSnapshot({ me: updated })
       await this.db.setMeta('me', updated)
       if (this.auth?.state.creds?.me) {
-        this.auth.state.creds.me.name = name
+        this.auth.state.creds.me.name = clean
         void this.auth.saveCreds().catch(() => {})
       }
     }
   }
 
+  private async sendLegacyStatusIq(sock: any, status: string) {
+    await sock.query({
+      tag: 'iq',
+      attrs: { to: 's.whatsapp.net', type: 'set', xmlns: 'status' },
+      content: [{ tag: 'status', attrs: {}, content: status }],
+    })
+  }
+
   async updateMyStatus(status: string): Promise<void> {
     const sock = this.requireSock()
-    await sock.updateProfileStatus(status)
+    const clean = String(status ?? '')
+    try {
+      await sock.updateProfileStatus(clean)
+    } catch (err: any) {
+      const raw = String(err?.message || err || '')
+      const parseFailure =
+        err?.name === 'SyntaxError' ||
+        err instanceof SyntaxError ||
+        /Unexpected token|not valid JSON|Unexpected end of JSON|unexpected response structure/i.test(raw)
+      this.diag(`status-update-error type=${err?.name || 'Error'} msg=${raw.slice(0, 160)}`)
+      if (!parseFailure) throw err
+      // App-registered/primary sessions can receive WMex responses encoded as
+      // Argo binary (result format="argo"); Baileys tries JSON.parse on the raw
+      // bytes and throws even though WhatsApp may have accepted the new status.
+      // Mirror the native SDK by sending the legacy status IQ and verifying the
+      // result before reporting success.
+      let applied = false
+      try {
+        await this.sendLegacyStatusIq(sock, clean)
+        applied = true
+      } catch (err2: any) {
+        this.diag(`status-legacy-failed ${String(err2?.message || err2).slice(0, 160)}`)
+      }
+      if (!applied) {
+        try {
+          const meJid = this.snapshot.me?.jid || this.auth?.state?.creds?.me?.id || ''
+          if (meJid) {
+            const res = await sock.fetchStatus(meJid)
+            const current = res?.[0]?.status?.status ?? ''
+            if ((current || '') === clean) applied = true
+          }
+        } catch {
+          // ignore verification errors
+        }
+      }
+      if (!applied) {
+        throw new Error(/Unexpected token|not valid JSON/i.test(raw) ? '更新个性签名失败，请稍后重试' : raw)
+      }
+    }
     const me = this.snapshot.me
     if (me) {
-      const updated = { ...me, status }
+      const updated = { ...me, status: clean }
       this.setSnapshot({ me: updated })
       await this.db.setMeta('me', updated)
     }
