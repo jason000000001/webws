@@ -346,6 +346,15 @@ input.login-field:focus {
 .login-shake-run {
   animation: login-shake 0.38s ease;
 }
+@keyframes login-captcha-shake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-4px); }
+  75% { transform: translateX(4px); }
+}
+.login-captcha-shake {
+  animation: login-captcha-shake 0.3s ease;
+}
+
 @keyframes login-shake {
   0%, 100% { transform: translateX(0); }
   20% { transform: translateX(-7px); }

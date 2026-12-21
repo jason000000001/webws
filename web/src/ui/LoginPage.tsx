@@ -22,6 +22,7 @@ import {
   type BackendUser,
 } from '../state/backend'
 import { APP_VERSION } from '../state/version'
+import { SliderCaptcha } from './SliderCaptcha'
 
 const FEATURES = [
   { icon: <ShieldCheck size={17} />, title: '专注客户沟通', desc: '消息集中处理，快速响应咨询' },
@@ -46,6 +47,7 @@ export function LoginPage({
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(initialError || '')
   const [shake, setShake] = useState(0)
+  const [captchaVerified, setCaptchaVerified] = useState(false)
   const pwdRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -57,14 +59,21 @@ export function LoginPage({
     if (loading) return
     const acc = account.trim()
     if (!acc) {
+      setCaptchaVerified(false)
       setError('请输入账号')
       setShake((n) => n + 1)
       return
     }
     if (!password) {
+      setCaptchaVerified(false)
       setError('请输入密码')
       setShake((n) => n + 1)
       pwdRef.current?.focus()
+      return
+    }
+    if (!captchaVerified) {
+      setError('请先拖动滑块完成安全验证')
+      setShake((n) => n + 1)
       return
     }
     setError('')
@@ -74,6 +83,7 @@ export function LoginPage({
       const { user } = await loginWithAccount(acc, password)
       onSuccess(user)
     } catch (err: any) {
+      setCaptchaVerified(false)
       setError(String(err?.message || err || '登录失败'))
       setShake((n) => n + 1)
     } finally {
@@ -94,7 +104,8 @@ export function LoginPage({
       />
       <div className="login-vignette pointer-events-none absolute inset-0" />
 
-      <div className="relative z-10 mx-auto grid h-full w-full max-w-[1200px] items-center gap-10 overflow-y-auto px-5 py-8 lg:grid-cols-[1.05fr_0.95fr] lg:overflow-hidden lg:px-10">
+      <div className="relative z-10 h-full w-full overflow-y-auto overflow-x-hidden">
+        <div className="mx-auto grid min-h-full w-full max-w-[1200px] items-center gap-10 px-5 py-6 lg:grid-cols-[1.05fr_0.95fr] lg:px-10">
         {/* ---------------- left brand / hero ---------------- */}
         <div className="hidden min-w-0 flex-col justify-center lg:flex">
           <div className="inline-flex w-fit items-center gap-2 rounded-full border border-[#25d366]/25 bg-[#25d366]/10 px-3.5 py-1.5 text-[11.5px] font-medium tracking-[0.18em] text-[#7ef0b4]">
@@ -247,6 +258,8 @@ export function LoginPage({
                 </label>
               </div>
 
+              <SliderCaptcha onVerifiedChange={setCaptchaVerified} />
+
               <div className="mt-4 flex items-center gap-3 text-[12.5px]">
                 <label className="flex cursor-pointer select-none items-center gap-2 text-white/55 hover:text-white/75">
                   <input
@@ -291,6 +304,7 @@ export function LoginPage({
               </div>
             ))}
           </div>
+        </div>
         </div>
       </div>
     </div>
