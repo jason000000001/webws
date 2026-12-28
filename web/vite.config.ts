@@ -249,6 +249,13 @@ const nodePolyfillAliases = [
   { find: /^node:vm$/, replacement: shim('vm') },
   { find: /^vm$/, replacement: shim('vm') },
   { find: /^ws$/, replacement: shim('ws') },
+  // baileys-voip imports the unscoped `baileys` package; keep a single Baileys instance.
+  { find: /^baileys$/, replacement: '@whiskeysockets/baileys' },
+  // Node-only transports that baileys-voip re-exports; calls in the browser use the
+  // RTCPeerConnection dialer or our own tunnel, so these are never called.
+  { find: /^node:dgram$/, replacement: shim('dgram') },
+  { find: /^dgram$/, replacement: shim('dgram') },
+  { find: /^node-datachannel$/, replacement: shim('node-datachannel') },
 ]
 
 export default defineConfig({
@@ -263,8 +270,9 @@ export default defineConfig({
   },
   optimizeDeps: {
     // These are served as source so the async/await-lowering plugin above can
-    // process them in dev as well as production builds.
-    exclude: ['@whiskeysockets/baileys', '@whiskeysockets/baileys/lib/Signal/libsignal.js', 'libsignal', 'baileys-core'],
+    // process them in dev as well as production builds. baileys-voip is excluded
+    // so its `new URL('…wasm', import.meta.url)` resolves against the real file.
+    exclude: ['@whiskeysockets/baileys', '@whiskeysockets/baileys/lib/Signal/libsignal.js', 'libsignal', 'baileys-core', 'baileys-voip'],
     include: [
       'qrcode',
       'protococktail',

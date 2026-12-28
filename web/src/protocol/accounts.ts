@@ -4,6 +4,7 @@
 
 import { Buffer } from 'buffer'
 import { WaClient, setActiveClient } from './client'
+import type { SocketCallEvent } from './calls'
 import { dropAccountDb, getAccountDb, setActiveAppDb } from './db'
 import { forgetAccountIdb, getAccountIdb, getRegistryIdb } from './idb'
 import { jidNormalize, jidUser } from './normalize'
@@ -110,6 +111,7 @@ class AccountManager {
   private changeListeners = new Set<() => void>()
   private notifyListeners = new Set<(ev: { accountId: string; message: MessageDTO }) => void>()
   private callListeners = new Set<(ev: { accountId: string; call: any }) => void>()
+  private voipListeners = new Set<(ev: { accountId: string; event: SocketCallEvent }) => void>()
   private emitTimer: any = null
   private initialized = false
   private deviceSyncTimers = new Map<string, any>()
@@ -174,6 +176,12 @@ class AccountManager {
   onCall(fn: (ev: { accountId: string; call: any }) => void): () => void {
     this.callListeners.add(fn)
     return () => this.callListeners.delete(fn)
+  }
+
+  /** Voice/video call engine events (incoming offers, call state, errors) of every account. */
+  onVoip(fn: (ev: { accountId: string; event: SocketCallEvent }) => void): () => void {
+    this.voipListeners.add(fn)
+    return () => this.voipListeners.delete(fn)
   }
 
   private scheduleEmit() {
@@ -732,6 +740,15 @@ class AccountManager {
       for (const h of this.callListeners) {
         try {
           h({ accountId, call })
+        } catch {
+          // ignore
+        }
+      }
+    })
+    client.on('call:event', (event) => {
+      for (const h of this.voipListeners) {
+        try {
+          h({ accountId, event })
         } catch {
           // ignore
         }

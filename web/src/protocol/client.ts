@@ -5,6 +5,7 @@
 import { Buffer } from 'buffer'
 import pino from 'pino'
 import { loadBaileys, type BaileysModule } from './loader'
+import { createSocketCallsWithStanza, getVoip, preloadVoip, SocketCalls, type SocketCallEvent } from './calls'
 import { createBrowserAuthState, type BrowserAuthState } from './authState'
 import { accountUidFromMe, contactIdFromJid, reportActiveFan, reportPassiveFan } from '../state/backend'
 import { chatTypeOf, contactDisplayName, type AppDatabase } from './db'
@@ -170,6 +171,8 @@ export class WaClient {
   /** App-state sync key id named by server patches but not stored locally (asked from the phone). */
   private appStateKeyIdHint: string | null = null
   private appStateKeyRequestAt = 0
+  /** Voice/video call engine bound to the current socket (created on first use). */
+  private calls: SocketCalls | null = null
   private pairingRequested = false
   private manualClose = false
   private loggingOut = false
@@ -191,6 +194,7 @@ export class WaClient {
   on(event: 'presence', fn: (p: { jid: string; presence: string; lastSeen?: number }) => void): () => void
   on(event: 'blocklist', fn: (list: string[]) => void): () => void
   on(event: 'call', fn: (c: any) => void): () => void
+  on(event: 'call:event', fn: (ev: SocketCallEvent) => void): () => void
   on(event: 'error', fn: (msg: string) => void): () => void
   on(event: string, fn: Handler): () => void {
     return this.events.on(event, fn)
@@ -430,6 +434,7 @@ export class WaClient {
       } as any)
       this.sock = sock
       this.attachSocketHandlers(sock)
+      this.installCallTap(sock)
       this.clearConnectWatchdog()
       this.connectTimeoutTimer = setTimeout(() => this.handleConnectTimeout(sock), 30000)
     } catch (err: any) {
@@ -560,6 +565,9 @@ export class WaClient {
   private destroySocket() {
     this.clearConnectWatchdog()
     this.releaseConnectSlot()
+    const calls = this.calls
+    this.calls = null
+    if (calls) void calls.destroy()
     const sock = this.sock
     this.sock = null
     if (sock) {
@@ -2284,6 +2292,111 @@ export class WaClient {
     }
   }
 
+  // ------------------------------------------------------------------ calls
+  /**
+   * Takes ownership of `<call>` stanzas. Baileys 7.2 lets a hook decide who acks
+   * each one, so the engine can send its typed acks. The engine itself is only
+   * created when a stanza actually arrives (or a call is placed), which is when
+   * the 4 MB WASM module gets fetched.
+   */
+  private installCallTap(sock: any) {
+    if (typeof sock.setCallStanzaHandler !== 'function') return
+    const B = this.B
+    void preloadVoip().catch((err) => this.diag(`voip-preload-failed ${String(err?.message || err).slice(0, 120)}`))
+    sock.setCallStanzaHandler((node: any) => {
+      if (this.sock !== sock) return undefined
+      if (!this.calls) {
+        const voip = getVoip()
+        if (!voip || !B?.encodeBinaryNode) return undefined
+        try {
+          const created = createSocketCallsWithStanza(
+            this.accountId,
+            sock,
+            (n) => B.encodeBinaryNode(n),
+            node,
+            (event) => this.events.emit('call:event', event),
+            (line) => this.diag(line),
+          )
+          this.calls = created.calls
+          return created.decision
+        } catch (err: any) {
+          this.diag(`voip-create-failed ${String(err?.message || err).slice(0, 160)}`)
+          return undefined
+        }
+      }
+      // The manager installs its own tap when created; this handler is replaced by then.
+      return undefined
+    })
+  }
+
+  /** Makes sure the call engine exists for the current socket. */
+  private async ensureCalls(): Promise<SocketCalls> {
+    let calls = this.calls
+    if (!calls) {
+      const sock = this.sock
+      if (!sock) throw new Error('账号尚未连接')
+      const voip = await preloadVoip()
+      if (this.sock !== sock) throw new Error('账号连接已断开，请重试')
+      if (this.calls) return this.calls
+      calls = new SocketCalls(this.accountId, sock, voip, (event) => this.events.emit('call:event', event), (line) => this.diag(line))
+      this.calls = calls
+    }
+    return calls
+  }
+
+  /** Calls a peer (PN or LID user jid); `video` starts a video call. */
+  async placeCall(peerJid: string, video: boolean): Promise<{ callId: string }> {
+    const calls = await this.ensureCalls()
+    const call = await calls.place(peerJid, video)
+    this.diag(`call-place id=${call.id} video=${video}`)
+    return { callId: call.id }
+  }
+
+  /** Answers a ringing call; `video` answers a video call with video. */
+  async acceptCall(callId: string, video: boolean): Promise<{ callId: string }> {
+    const calls = await this.ensureCalls()
+    const call = await calls.accept(callId, video)
+    this.diag(`call-accept id=${call.id} video=${video}`)
+    return { callId: call.id }
+  }
+
+  /** Declines a ringing call on every device. */
+  async declineCall(callId: string): Promise<void> {
+    const calls = this.calls
+    const offer = calls?.getOffer(callId)
+    await this.rejectCall(callId, offer?.from || '')
+  }
+
+  getSocketCalls(): SocketCalls | null {
+    return this.calls
+  }
+
+  /** Loads the call engine for the current socket without placing a call (settings self-test). */
+  async loadCallEngine(): Promise<{ ok: true }> {
+    const calls = await this.ensureCalls()
+    await (calls.manager as any).ready
+    return { ok: true }
+  }
+
+  /** Marks the chat's call-log entry for `callId` as a missed call. */
+  private async markCallLogMissed(callId: string) {
+    try {
+      const existing = await this.db.findMessageByMsgId(callId)
+      if (existing && existing.content.type === 'call') {
+        const isVideo = !!existing.content.call?.isVideo
+        const text = isVideo ? 'Missed video call' : 'Missed voice call'
+        const content: MessageContent = {
+          ...existing.content,
+          call: { ...existing.content.call, missed: true },
+          text,
+        }
+        await this.db.putMessage({ ...existing, content, text })
+      }
+    } catch {
+      // best effort
+    }
+  }
+
   /**
    * Actively reject/hang up an incoming call. Sends WhatsApp's call reject
    * stanza to the caller and updates the local call log to a missed call.
@@ -2292,6 +2405,15 @@ export class WaClient {
     if (!callId) return
     const sock = this.sock
     if (!sock) throw new Error('账号尚未连接')
+    // With the call engine up, let it decline so its own state stays consistent.
+    if (this.calls && this.calls.getOffer(callId)) {
+      const offer = this.calls.getOffer(callId)!
+      await this.calls.reject(callId, callFrom || offer.from, offer.caller)
+      this.diag(`call-reject id=${callId} from=${callFrom} via=engine`)
+      await this.markCallLogMissed(callId)
+      this.events.emit('call', { id: callId, from: callFrom, status: 'reject' })
+      return
+    }
     try {
       await sock.rejectCall(callId, callFrom)
       this.diag(`call-reject id=${callId} from=${callFrom}`)
