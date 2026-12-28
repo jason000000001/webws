@@ -27,7 +27,7 @@ import { useActiveChat, useUi } from '../../state/store'
 import { db, contactDisplayName, chatDisplayName } from '../../protocol/db'
 import { wa } from '../../protocol/client'
 import { getGroupSendRestriction, isGroupAdmin } from '../../protocol/groupPermissions'
-import { formatPhone, jidIsGroup, jidUser, previewText } from '../../protocol/normalize'
+import { formatPhone, jidIsGroup, jidUser, previewText, jidPlaceholderLabel, peerPhoneLabel } from '../../protocol/normalize'
 import type { ChatDTO, MessageDTO } from '../../protocol/types'
 import { Avatar, IconBtn, Spinner, cn, copyText, formatDayLabel, formatLastSeen, sameDay } from '../common'
 import { MessageBubble, SystemMessage } from './MessageBubble'
@@ -102,7 +102,7 @@ export function ChatView() {
         const names = group.participants.slice(0, 3).map((p) => {
           if (p.jid === me?.jid || p.jid === me?.lid) return '你'
           const c = db.getContact(p.jid) || (p.lid ? db.getContact(p.lid) : undefined)
-          return c?.name || c?.username || c?.verifiedName || p.name || p.notify || (/^\d+$/.test(p.phone || '') ? '' : p.phone || '') || contactDisplayName(c) || formatPhone(p.phone || jidUser(p.jid))
+          return c?.name || c?.username || c?.verifiedName || p.name || p.notify || (/^\d+$/.test(p.phone || '') ? '' : p.phone || '') || contactDisplayName(c) || peerPhoneLabel(p.phone, p.jid) || jidPlaceholderLabel(p.jid)
         })
         return names.join('、') + (group.participants.length > 3 ? ` 等 ${group.participants.length} 人` : '')
       }
@@ -649,7 +649,7 @@ export function ChatView() {
             .slice(0, 3)
             .map((r) => {
               const c = db.getContact(r.jid) || (r.lid ? db.getContact(r.lid) : undefined) || (r.phone ? db.getContact(`${r.phone}@s.whatsapp.net`) : undefined)
-              return r.name || r.notify || contactDisplayName(c) || (r.phone ? formatPhone(r.phone) : formatPhone(jidUser(r.lid || r.jid)))
+              return r.name || r.notify || contactDisplayName(c) || jidPlaceholderLabel(r.phone ? `${r.phone}@s.whatsapp.net` : r.lid || r.jid)
             })
             .join('、')
           return (

@@ -50,7 +50,10 @@ import {
   formatMsgTime,
   formatPhone,
   jidNormalize,
+  jidPhoneLabel,
+  jidPlaceholderLabel,
   jidUser,
+  peerPhoneLabel,
 } from './bubbleUtils'
 import type { ChatDTO, MessageDTO } from '../../protocol/types'
 import { Avatar, cn, copyText as copyTextToClipboard, formatMsgTime as fmtMsgTime, nameColor, renderRichText, useInView } from '../common'
@@ -114,8 +117,8 @@ function senderLabel(msg: MessageDTO, isGroup: boolean): string {
     saved ||
     msg.senderName ||
     (c?.notify && c.notify !== '~' ? c.notify : '') ||
-    (c ? formatPhone(c.phone || jidUser(c.jid)) : '') ||
-    formatPhone(jidUser(jid))
+    (c ? peerPhoneLabel(c.phone, c.jid) : '') ||
+    jidPlaceholderLabel(jid)
   )
 }
 
@@ -968,7 +971,7 @@ export function MessageBubble({ msg, chat, isGroup, flash, selectionMode, select
   const toast = useUi((s) => s.toast)
   const selectChat = useUi((s) => s.selectChat)
   const loadMedia = useUi((s) => s.loadMedia)
-  const translateEnabled = useUi((s) => s.translateSettings?.enabled !== false)
+  const translateEnabled = useUi((s) => s.translateSettings?.showTranslation !== false)
 
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null)
   const [reactOpen, setReactOpen] = useState(false)
@@ -1236,7 +1239,7 @@ export function MessageBubble({ msg, chat, isGroup, flash, selectionMode, select
         <div className="mr-1.5 flex shrink-0 items-end self-end pb-1">
           <Avatar
             jid={senderContact?.jid || senderJid}
-            name={sender || formatPhone(jidUser(senderJid))}
+            name={sender || jidPlaceholderLabel(senderJid)}
             url={senderAvatarUrl ?? senderContact?.avatar ?? undefined}
             size={28}
           />
@@ -1311,7 +1314,7 @@ export function MessageBubble({ msg, chat, isGroup, flash, selectionMode, select
                           qc?.verifiedName ||
                           content.quoted.senderName ||
                           contactDisplayName(qc) ||
-                          formatPhone(jidUser(content.quoted.sender)) ||
+                          jidPlaceholderLabel(content.quoted.sender) ||
                           '消息'
                         )
                       })()}
@@ -1381,9 +1384,8 @@ export function MessageBubble({ msg, chat, isGroup, flash, selectionMode, select
                   </div>
                 </a>
               )}
-              {/* incoming message translation (original content stays above) */}
-              {!fromMe &&
-                translateEnabled &&
+              {/* translation shown under the original text (received and own messages) */}
+              {translateEnabled &&
                 content.type === 'text' &&
                 (msg.translating || msg.translatedText || msg.translateError) &&
                 (() => {
@@ -1398,7 +1400,7 @@ export function MessageBubble({ msg, chat, isGroup, flash, selectionMode, select
                       ) : showText ? (
                         <>
                           <div className="whitespace-pre-wrap break-words text-[var(--text-primary)]">{renderRichText(translated)}</div>
-                          <div className="mt-0.5 text-[10.5px] text-[var(--text-bubble-meta)]">
+                          <div className={cn('mt-0.5 text-[10.5px]', metaColor)}>
                             译文 · {translateLangLabel(msg.translatedLang)}
                           </div>
                         </>
@@ -1437,7 +1439,7 @@ export function MessageBubble({ msg, chat, isGroup, flash, selectionMode, select
                     'flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[12px] leading-none shadow',
                     reacted ? 'border-[var(--accent-2)] bg-[var(--bg-header)]' : 'border-[var(--border-color)] bg-[var(--bg-header)]',
                   )}
-                  title={r.senders.map((s) => (jidNormalize(s) === jidNormalize(me?.jid || '') ? '你' : contactDisplayName(db.getContact(s)) || formatPhone(jidUser(s)))).join('、')}
+                  title={r.senders.map((s) => (jidNormalize(s) === jidNormalize(me?.jid || '') ? '你' : contactDisplayName(db.getContact(s)) || jidPlaceholderLabel(s))).join('、')}
                   onClick={(e) => {
                     e.stopPropagation()
                     void doReact(r.emoji)

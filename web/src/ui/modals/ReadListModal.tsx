@@ -3,7 +3,7 @@ import { CheckCheck, Loader2, Users } from 'lucide-react'
 import { useUi } from '../../state/store'
 import { db } from '../../protocol/db'
 import { wa } from '../../protocol/client'
-import { formatPhone, jidNormalize, jidUser, previewText } from '../../protocol/normalize'
+import { formatPhone, jidNormalize, jidUser, previewText, jidPlaceholderLabel } from '../../protocol/normalize'
 import { Avatar, Modal, cn } from '../common'
 
 interface ReadRow {
@@ -155,7 +155,7 @@ export function ReadListModal({ chatJid, msgId }: { chatJid: string; msgId: stri
       const rawName = nameCandidates.find((x: any) => x && String(x).trim()) as string | undefined
       const name =
         rawName ||
-        (phone ? formatPhone(phone) : formatPhone(jidUser(p?.jid || p?.lid || c?.jid || '')) || '未知成员')
+        (phone ? formatPhone(phone) : jidPlaceholderLabel(p?.jid || p?.lid || c?.jid) || '未知成员')
       const jid = c?.jid || p?.jid || (phone ? `${phone}@s.whatsapp.net` : '') || p?.lid || ''
       out.push({
         key: dedupeKey,
@@ -188,7 +188,7 @@ export function ReadListModal({ chatJid, msgId }: { chatJid: string; msgId: stri
         c?.username,
         c?.verifiedName,
       ].find((x: any) => x && String(x).trim()) as string | undefined
-      const name = rawName || (phone ? formatPhone(phone) : formatPhone(jidUser(k)) || '未知成员')
+      const name = rawName || (phone ? formatPhone(phone) : jidPlaceholderLabel(k) || '未知成员')
       out.push({
         key: dedupeKey,
         jid: c?.jid || (phone ? `${phone}@s.whatsapp.net` : k),
@@ -236,7 +236,7 @@ export function ReadListModal({ chatJid, msgId }: { chatJid: string; msgId: stri
           )}
         </div>
         <div className="mt-0.5 truncate text-[11.5px] text-[var(--text-secondary)]">
-          {r.phone ? formatPhone(r.phone) : r.jid && !r.jid.endsWith('@lid') ? jidUser(r.jid) : r.jid}
+          {r.phone ? formatPhone(r.phone) : jidPlaceholderLabel(r.jid)}
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-1.5 text-[11.5px]">

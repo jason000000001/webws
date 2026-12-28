@@ -24,11 +24,12 @@ import {
   Search,
   Check,
   Globe,
+  Languages,
 } from 'lucide-react'
 import { useUi } from '../../state/store'
 import { wa } from '../../protocol/client'
 import { db } from '../../protocol/db'
-import { formatPhone, jidUser } from '../../protocol/normalize'
+import { formatPhone, jidUser, jidPlaceholderLabel, peerPhoneLabel } from '../../protocol/normalize'
 import type { ChatDTO, MessageDTO } from '../../protocol/types'
 import type { GroupSendRestriction } from '../../protocol/groupPermissions'
 import {
@@ -132,7 +133,7 @@ export function Composer({ chat, isGroup, restricted }: { chat: ChatDTO; isGroup
 
   // ---- translation preview / pre-send translation ----
   const translateSettings = useUi((s) => s.translateSettings)
-  const translateSettingsKey = `${translateSettings?.enabled !== false}|${translateSettings?.from || ''}|${translateSettings?.to || ''}|${(translateSettings?.enabledProviders || []).join(',')}`
+  const translateSettingsKey = `${translateSettings?.autoTranslateOutgoing === true}|${translateSettings?.from || ''}|${translateSettings?.to || ''}|${(translateSettings?.enabledProviders || []).join(',')}`
   const [showTranslateSettings, setShowTranslateSettings] = useState(false)
   const [translatedText, setTranslatedText] = useState('')
   const [translating, setTranslating] = useState(false)
@@ -242,7 +243,7 @@ export function Composer({ chat, isGroup, restricted }: { chat: ChatDTO; isGroup
       .filter((p) => p.jid !== me?.jid && p.jid !== me?.lid)
       .map((p) => {
         const contact = db.getContact(p.jid) || db.getContact(p.lid || '')
-        const name = p.name || p.notify || contact?.name || contact?.notify || (p.phone ? formatPhone(p.phone) : formatPhone(jidUser(p.jid)))
+        const name = p.name || p.notify || contact?.name || contact?.notify || peerPhoneLabel(p.phone, p.jid)
         const num = p.phone || (p.jid.endsWith('@s.whatsapp.net') ? jidUser(p.jid) : '')
         return { jid: p.jid, name, num }
       })
@@ -304,7 +305,7 @@ export function Composer({ chat, isGroup, restricted }: { chat: ChatDTO; isGroup
   // ---- translation (input preview + pre-send replacement) ----
   const runTranslate = async (sourceText: string): Promise<string> => {
     const cfg = useUi.getState().translateSettings
-    if (!cfg || cfg.enabled === false) return ''
+    if (!cfg || cfg.autoTranslateOutgoing !== true) return ''
     const seq = ++translateSeqRef.current
     translatingRef.current = true
     setTranslating(true)
@@ -317,7 +318,7 @@ export function Composer({ chat, isGroup, restricted }: { chat: ChatDTO; isGroup
         content: sourceText,
         enabledProviders: cfg.enabledProviders,
       })
-      if (seq !== translateSeqRef.current || useUi.getState().translateSettings.enabled === false) return ''
+      if (seq !== translateSeqRef.current || useUi.getState().translateSettings.autoTranslateOutgoing !== true) return ''
       const out = r || ''
       translatedTextRef.current = out
       lastTranslatedSourceRef.current = sourceText
@@ -373,7 +374,7 @@ export function Composer({ chat, isGroup, restricted }: { chat: ChatDTO; isGroup
   // Debounced input translation preview (~400ms after typing stops).
   useEffect(() => {
     const cfg = useUi.getState().translateSettings
-    if (editing || !cfg || cfg.enabled === false || !text.trim()) {
+    if (editing || !cfg || cfg.autoTranslateOutgoing !== true || !text.trim()) {
       if (translateTimerRef.current) {
         clearTimeout(translateTimerRef.current)
         translateTimerRef.current = null
@@ -432,7 +433,7 @@ export function Composer({ chat, isGroup, restricted }: { chat: ChatDTO; isGroup
       } else {
         let outgoingText = value
         const cfg = useUi.getState().translateSettings
-        if (cfg && cfg.enabled !== false) {
+        if (cfg && cfg.autoTranslateOutgoing === true) {
           // (a) debounce timer still pending → run immediately
           if (translateTimerRef.current) {
             clearTimeout(translateTimerRef.current)
@@ -788,7 +789,7 @@ export function Composer({ chat, isGroup, restricted }: { chat: ChatDTO; isGroup
       const phone = String(c.phone || (jid.endsWith('@s.whatsapp.net') ? jidUser(jid) : '')).replace(/\D/g, '')
       if (!phone) return
       if (selfPhone && phone === selfPhone) return
-      const name = String(c.name || c.notify || c.username || formatPhone(phone) || jidUser(jid) || '').trim()
+      const name = String(c.name || c.notify || c.username || formatPhone(phone) || jidPlaceholderLabel(jid)).trim()
       if (!name) return
       if (map.has(jid)) return
       map.set(jid, { key: jid, jid, name, phone, avatar: c.avatar || undefined })
@@ -904,7 +905,7 @@ export function Composer({ chat, isGroup, restricted }: { chat: ChatDTO; isGroup
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--accent-2)]">
               {editing ? <Pencil size={12} /> : <Reply size={12} />}
-              {editing ? '编辑消息' : `回复 ${replyTo?.fromMe ? '自己' : db.getContact(replyTo?.fromJid)?.name || replyTo?.senderName || formatPhone(jidUser(replyTo?.fromJid || '')) || '消息'}`}
+              {editing ? '编辑消息' : `回复 ${replyTo?.fromMe ? '自己' : db.getContact(replyTo?.fromJid)?.name || replyTo?.senderName || jidPlaceholderLabel(replyTo?.fromJid || '') || '消息'}`}
             </div>
             <div className="truncate text-[13px] text-[var(--text-secondary)]">
               {(editing || replyTo)?.text || (editing || replyTo)?.content.media?.fileName || '📎 媒体消息'}
@@ -929,7 +930,7 @@ export function Composer({ chat, isGroup, restricted }: { chat: ChatDTO; isGroup
       )}
 
       {/* input translation preview (enabled translation only) */}
-      {!editing && translateSettings?.enabled !== false && (translating || translatedText || translateError) && (
+      {!editing && translateSettings?.autoTranslateOutgoing === true && (translating || translatedText || translateError) && (
         <div className="mx-auto mb-1.5 flex max-w-[1100px] items-start gap-2 rounded-lg border border-[var(--accent)]/25 bg-[var(--bg-panel)] px-3 py-2">
           <Globe size={15} className="mt-0.5 shrink-0 text-[var(--accent-2)]" />
           <div className="min-w-0 flex-1">
@@ -1096,16 +1097,29 @@ export function Composer({ chat, isGroup, restricted }: { chat: ChatDTO; isGroup
         ) : (
           <>
             <IconBtn
-              title={translateSettings?.enabled === false ? '翻译设置（已关闭）' : '翻译设置'}
+              title={
+                translateSettings?.showTranslation === false && translateSettings?.autoTranslateOutgoing !== true
+                  ? '翻译设置（已关闭）'
+                  : '翻译设置'
+              }
               onClick={() => {
                 setPickerTab(null)
                 setAttachAt(null)
                 setShowTranslateSettings(true)
               }}
-              active={translateSettings?.enabled !== false}
+              active={translateSettings?.showTranslation !== false || translateSettings?.autoTranslateOutgoing === true}
               className="mb-0.5"
             >
               <Globe size={21} />
+            </IconBtn>
+            {/* quick switch: translate the typed text before sending */}
+            <IconBtn
+              title={translateSettings?.autoTranslateOutgoing === true ? '发送前自动翻译：已开启（点击关闭）' : '发送前自动翻译：已关闭（点击开启）'}
+              onClick={() => useUi.getState().updateTranslateSettings({ autoTranslateOutgoing: translateSettings?.autoTranslateOutgoing !== true })}
+              active={translateSettings?.autoTranslateOutgoing === true}
+              className="mb-0.5"
+            >
+              <Languages size={21} />
             </IconBtn>
             <IconBtn
               title="表情"

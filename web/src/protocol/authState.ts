@@ -12,6 +12,8 @@ export interface BrowserAuthState {
   saveCreds: () => Promise<void>
   clearAll: () => Promise<void>
   destroy: () => void
+  /** Called with the app-state sync key ids the socket needed but that are not stored locally. */
+  setAppStateKeyMissingListener?: (fn: (ids: string[]) => void) => void
 }
 
 export async function createBrowserAuthState(B: AnyBaileys, idb: IdbDatabase): Promise<BrowserAuthState> {
@@ -86,22 +88,31 @@ export async function createBrowserAuthState(B: AnyBaileys, idb: IdbDatabase): P
     }, 0)
   }
 
+  let onAppStateKeyMissing: ((ids: string[]) => void) | null = null
+
   const keyStore = {
     get: async (type: string, ids: string[]) => {
       const data: Record<string, any> = {}
+      const missing: string[] = []
       for (const id of ids) {
         const raw = memKeys.get(`${type}:${id}`)
-        if (raw === undefined) continue
+        if (raw === undefined) {
+          if (type === 'app-state-sync-key') missing.push(id)
+          continue
+        }
         try {
           let value = deserialize(raw)
           if (type === 'app-state-sync-key' && value) {
             value = proto.Message.AppStateSyncKeyData.fromObject(value)
           }
           if (value !== null && value !== undefined) data[id] = value
+          else if (type === 'app-state-sync-key') missing.push(id)
         } catch (err) {
           console.warn('[auth] bad key', `${type}:${id}`, err)
+          if (type === 'app-state-sync-key') missing.push(id)
         }
       }
+      if (missing.length) onAppStateKeyMissing?.(missing)
       return data
     },
     set: async (data: Record<string, Record<string, any>>) => {
@@ -185,5 +196,8 @@ export async function createBrowserAuthState(B: AnyBaileys, idb: IdbDatabase): P
     saveCreds,
     clearAll,
     destroy,
+    setAppStateKeyMissingListener: (fn: (ids: string[]) => void) => {
+      onAppStateKeyMissing = fn
+    },
   }
 }

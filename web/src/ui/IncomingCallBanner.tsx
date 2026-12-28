@@ -3,7 +3,7 @@ import { Phone, PhoneOff, Video } from 'lucide-react'
 import { useUi } from '../state/store'
 import { accounts } from '../protocol/accounts'
 import { contactDisplayName } from '../protocol/db'
-import { formatPhone, jidUser } from '../protocol/normalize'
+import { formatPhone, jidUser, jidPlaceholderLabel } from '../protocol/normalize'
 import { Avatar } from './common'
 import { accountTitle } from './AccountManager'
 
@@ -39,7 +39,7 @@ export function IncomingCallBanner() {
     contact?.phone ||
     (call.callerPn ? jidUser(call.callerPn) : '') ||
     (jid && !jid.endsWith('@lid') ? jidUser(jid) : '')
-  const name = rawName && rawName !== '~' ? rawName : phone ? formatPhone(phone) : jid ? jidUser(jid) : '未知号码'
+  const name = rawName && rawName !== '~' ? rawName : phone ? formatPhone(phone) : jid ? jidPlaceholderLabel(jid) : '未知号码'
   const accLabel = rec ? accountTitle(rec) : ''
   const avatarUrl = chat?.avatar || contact?.avatar || undefined
 

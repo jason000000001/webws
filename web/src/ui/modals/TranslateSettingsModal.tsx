@@ -24,9 +24,9 @@ export function TranslateSettingsModal({ onClose }: { onClose: () => void }) {
 
   const patch = (p: Partial<TranslateSettings>) => update(p)
 
-  const toggleTranslation = () => {
-    patch({ enabled: settings.enabled === false })
-  }
+  const showTranslation = settings.showTranslation !== false
+  const autoTranslateOutgoing = settings.autoTranslateOutgoing === true
+  const enabled = showTranslation || autoTranslateOutgoing
 
   const toggleProvider = (id: 'google' | 'caiyun') => {
     const list = normalizeTranslateProviders(settings.enabledProviders)
@@ -41,10 +41,6 @@ export function TranslateSettingsModal({ onClose }: { onClose: () => void }) {
   const doTest = async () => {
     setTestResult('')
     setTestError('')
-    if (settings.enabled === false) {
-      setTestError('自动翻译已关闭，请先开启后再测试')
-      return
-    }
     if (!testInput.trim()) {
       setTestError('请输入测试文本')
       return
@@ -65,7 +61,6 @@ export function TranslateSettingsModal({ onClose }: { onClose: () => void }) {
     }
   }
 
-  const enabled = settings.enabled !== false
   const providers = normalizeTranslateProviders(settings.enabledProviders)
 
   return (
@@ -96,30 +91,64 @@ export function TranslateSettingsModal({ onClose }: { onClose: () => void }) {
         >
           <div className="flex items-center gap-2 font-medium">
             <span className={cn('inline-block h-2 w-2 rounded-full', enabled ? 'bg-[#10b981]' : 'bg-[var(--text-muted)]')} />
-            {enabled ? '自动翻译已开启' : '自动翻译已关闭（输入、发送和收到的消息均不使用译文）'}
+            {showTranslation && autoTranslateOutgoing
+              ? '显示译文 + 发送前自动翻译 已开启'
+              : showTranslation
+                ? '显示消息译文已开启'
+                : autoTranslateOutgoing
+                  ? '发送前自动翻译已开启'
+                  : '翻译已全部关闭'}
           </div>
           <div className="mt-1 text-[11.5px] text-[var(--text-secondary)]">
-            {enabled
-              ? '对方文本消息会自动翻译并显示在原文下方；输入防抖 400ms 生成预览，发送时替换为译文。'
-              : '语言和翻译通道配置会保留，重新开启后生效。'}
+            {showTranslation && autoTranslateOutgoing
+              ? '聊天中的文本消息（收到的和自己发送的）会在原文下方显示译文；输入时生成翻译预览，发送时替换为译文。'
+              : showTranslation
+                ? '聊天中的文本消息（收到的和自己发送的）会在原文下方显示译文。'
+                : autoTranslateOutgoing
+                  ? '输入时生成翻译预览，发送时替换为译文；聊天中不显示译文。'
+                  : '语言和翻译通道配置会保留，重新开启后生效。'}
           </div>
         </div>
 
-        <div className="flex items-center justify-between">
-          <span className="text-[13px]">自动翻译</span>
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-[13px]">显示消息译文</div>
+            <div className="text-[11.5px] text-[var(--text-secondary)]">收到的消息和自己发送的消息，都在原文下方显示译文</div>
+          </div>
           <button
             type="button"
             role="switch"
-            aria-checked={enabled}
-            onClick={toggleTranslation}
+            aria-checked={showTranslation}
+            onClick={() => patch({ showTranslation: !showTranslation })}
             className={cn(
-              'min-w-[64px] rounded-full border px-3.5 py-1.5 text-[12.5px] transition',
-              enabled
+              'min-w-[64px] shrink-0 rounded-full border px-3.5 py-1.5 text-[12.5px] transition',
+              showTranslation
                 ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
                 : 'border-[var(--border-strong)] bg-[var(--bg-input)] text-[var(--text-secondary)]',
             )}
           >
-            {enabled ? '开启' : '关闭'}
+            {showTranslation ? '开启' : '关闭'}
+          </button>
+        </div>
+
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-[13px]">发送前自动翻译</div>
+            <div className="text-[11.5px] text-[var(--text-secondary)]">输入时生成预览（源语言 → 目标语言），发送时替换为译文</div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={autoTranslateOutgoing}
+            onClick={() => patch({ autoTranslateOutgoing: !autoTranslateOutgoing })}
+            className={cn(
+              'min-w-[64px] shrink-0 rounded-full border px-3.5 py-1.5 text-[12.5px] transition',
+              autoTranslateOutgoing
+                ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                : 'border-[var(--border-strong)] bg-[var(--bg-input)] text-[var(--text-secondary)]',
+            )}
+          >
+            {autoTranslateOutgoing ? '开启' : '关闭'}
           </button>
         </div>
 

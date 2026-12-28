@@ -10,7 +10,12 @@ export const TRANSLATE_PROVIDERS: Array<{ id: TranslateProviderId; label: string
 ]
 
 export interface TranslateSettings {
+  /** Master switch kept for compatibility; true when either direction is on. */
   enabled: boolean
+  /** Show a translation under text messages in the chat (received and own messages). */
+  showTranslation: boolean
+  /** Translate the typed text into the target language before sending. */
+  autoTranslateOutgoing: boolean
   from: string
   to: string
   enabledProviders: TranslateProviderId[]
@@ -22,6 +27,8 @@ export interface TranslateSettings {
 
 export const DEFAULT_TRANSLATE_SETTINGS: TranslateSettings = {
   enabled: true,
+  showTranslation: true,
+  autoTranslateOutgoing: false,
   from: 'auto',
   to: 'en',
   enabledProviders: ['google', 'caiyun'],
@@ -37,8 +44,15 @@ export function normalizeTranslateProviders(value: any): TranslateProviderId[] {
 
 export function normalizeTranslateSettings(value: any, base: TranslateSettings = DEFAULT_TRANSLATE_SETTINGS): TranslateSettings {
   const v = value && typeof value === 'object' ? value : {}
+  // Legacy settings only had the master switch; it keeps driving the display
+  // translation, while auto-translating outgoing text is opt-in.
+  const master = v.enabled === undefined ? base.enabled !== false : v.enabled !== false
+  const showTranslation = v.showTranslation === undefined ? master && base.showTranslation !== false : v.showTranslation !== false
+  const autoTranslateOutgoing = v.autoTranslateOutgoing === undefined ? base.autoTranslateOutgoing === true : v.autoTranslateOutgoing !== false
   return {
-    enabled: v.enabled === undefined ? base.enabled !== false : v.enabled !== false,
+    enabled: showTranslation || autoTranslateOutgoing,
+    showTranslation,
+    autoTranslateOutgoing,
     from: typeof v.from === 'string' && v.from.trim() ? v.from.trim() : base.from || 'auto',
     to: typeof v.to === 'string' && v.to.trim() && v.to.trim().toLowerCase() !== 'auto' ? v.to.trim() : base.to || 'en',
     enabledProviders: v.enabledProviders === undefined ? normalizeTranslateProviders(base.enabledProviders) : normalizeTranslateProviders(v.enabledProviders),
@@ -83,7 +97,15 @@ export function translateText(payload: {
   }).then((r) => r.text)
 }
 
-/** Target language for incoming (received) messages: the user's own configured source language. */
+export function translationDisplayEnabled(settings?: TranslateSettings | null): boolean {
+  return !!settings && settings.showTranslation !== false
+}
+
+export function outgoingAutoTranslateEnabled(settings?: TranslateSettings | null): boolean {
+  return !!settings && settings.autoTranslateOutgoing === true
+}
+
+/** Target language for the translation shown under chat messages: the user's own configured source language. */
 export function getIncomingTranslationTarget(settings: TranslateSettings | undefined): string {
   const source = String(settings?.from || '').trim()
   return !source || source.toLowerCase() === 'auto' ? 'zh' : source

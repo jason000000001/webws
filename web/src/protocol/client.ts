@@ -17,6 +17,8 @@ import {
   jidIsNewsletter,
   jidIsStatus,
   jidNormalize,
+  jidPhoneLabel,
+  jidPlaceholderLabel,
   jidToPhone,
   jidUser,
   parseEditedContent,
@@ -145,6 +147,9 @@ const afterConnectLimiter = new AsyncLimiter(4)
 // Full contact/group/on-demand history sync jobs across accounts.
 const fullSyncLimiter = new AsyncLimiter(3)
 
+/** User-facing reason when an account has no app-state sync key (cannot write to the phone's address book). */
+const NO_APP_STATE_KEY_MSG = '当前账号（协议号导入）没有 WhatsApp 应用状态同步密钥，无法写入手机通讯录'
+
 export class WaClient {
   constructor(
     public readonly accountId: string,
@@ -162,6 +167,9 @@ export class WaClient {
   private reconnectTimer: any = null
   private reconnectAttempts = 0
   private pairPhone: string | null = null
+  /** App-state sync key id named by server patches but not stored locally (asked from the phone). */
+  private appStateKeyIdHint: string | null = null
+  private appStateKeyRequestAt = 0
   private pairingRequested = false
   private manualClose = false
   private loggingOut = false
@@ -452,7 +460,13 @@ export class WaClient {
       await this.connect({ pairingPhone: digits })
     } else if (this.snapshot.qr) {
       await this.doRequestPairingCode()
+    } else if (this.snapshot.status !== 'loading' && this.snapshot.status !== 'idle' && this.snapshot.status !== 'connecting') {
+      // A socket exists but nothing is pending (expired QR, closed connection):
+      // reconnect with the pairing phone so a code is actually issued.
+      await this.restart({ pairingPhone: digits })
     }
+    // While a connection is still being established the QR handler requests the
+    // code as soon as the session is ready (pairPhone is already set).
   }
 
   private async doRequestPairingCode() {
@@ -487,7 +501,7 @@ export class WaClient {
   }
 
   /** Destroy & reconnect (new QR). */
-  async restart() {
+  async restart(opts?: { pairingPhone?: string }) {
     this.manualClose = true
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
@@ -496,7 +510,7 @@ export class WaClient {
     this.destroySocket()
     this.syncProgress = { active: false }
     this.reconnectAttempts = 0
-    await this.connect()
+    await this.connect(opts)
   }
 
   /** Release socket, timers and auth state (used when switching/re-pairing/removing an account) */
@@ -727,8 +741,16 @@ export class WaClient {
     const B = this.B!
     const isCurrent = () => this.sock === sock
 
-    sock.ev.on('creds.update', () => {
+    this.auth?.setAppStateKeyMissingListener?.((ids: string[]) => {
+      if (isCurrent()) this.onAppStateKeyMissing(ids)
+    })
+
+    sock.ev.on('creds.update', (update: any) => {
       if (!isCurrent()) return
+      if (update?.myAppStateKeyId) {
+        this.appStateKeyIdHint = update.myAppStateKeyId
+        this.diag(`app-state-key-shared ${String(update.myAppStateKeyId).slice(0, 6)}…`)
+      }
       this.auth?.saveCreds().catch((err) => console.warn('[client] saveCreds failed', err))
       // Creds may carry a new push name (app-state pushNameSetting sync, own message pushName) or LID
       this.syncMeFromCreds()
@@ -1302,6 +1324,17 @@ export class WaClient {
       console.warn('[client] groupFetchAllParticipating failed', err)
       void this.refreshAvatars()
     }
+    // Sessions imported from the APP six-segment format carry no app-state sync
+    // key. Reading the address-book collection makes the server patches reveal
+    // the key id in use, which is then requested from the phone (see
+    // onAppStateKeyMissing) so contact names and contact edits can sync.
+    if (!this.auth?.state?.creds?.myAppStateKeyId) {
+      try {
+        void Promise.resolve(sock.resyncAppState?.(['critical_unblock_low'], false)).catch(() => {})
+      } catch {
+        // ignore
+      }
+    }
     // Restored accounts (e.g. credentials pulled from backend in a new browser)
     // need one explicit sync request for contacts, groups and chat history.
     void this.postConnectSync(sock)
@@ -1490,6 +1523,7 @@ export class WaClient {
 
   private async afterSync() {
     void this.refreshAvatars()
+    void this.repairPlaceholderNames()
     // make sure group metadata is loaded for groups seen via history
     const sock = this.sock
     if (!sock) return
@@ -1501,6 +1535,45 @@ export class WaClient {
         } catch {
           // ignore
         }
+      }
+    }
+    await this.db.repairChatNames().catch(() => {})
+  }
+
+  /**
+   * After history sync: resolve chats that still show an identifier instead of
+   * a name — fold LID chats whose phone-number mapping is now known, and take
+   * the sender push name from stored messages for unnamed direct chats.
+   */
+  private async repairPlaceholderNames() {
+    const sock = this.sock
+    if (!sock) return
+    await this.db.repairChatNames().catch(() => {})
+    try {
+      const mapping = sock.signalRepository?.lidMapping
+      const lidChats = this.db.allChats().filter((c) => c.type === 'dm' && c.jid.endsWith('@lid'))
+      if (mapping && typeof mapping.getPNsForLIDs === 'function' && lidChats.length) {
+        const pairs = await mapping.getPNsForLIDs(lidChats.map((c) => c.jid)).catch(() => null)
+        for (const pair of Array.isArray(pairs) ? pairs : []) {
+          const lid = jidNormalize(pair?.lid || '')
+          const phone = jidToPhone(pair?.pn || '')
+          if (!lid.endsWith('@lid') || !phone) continue
+          await this.db.upsertContact({ jid: `${phone}@s.whatsapp.net`, lid, phone })
+        }
+      }
+    } catch (err) {
+      console.warn('[client] LID mapping repair failed', err)
+    }
+    let scanned = 0
+    for (const chat of this.db.allChats()) {
+      if (this.sock !== sock) return
+      if (chat.type !== 'dm' || !this.db.isPlaceholderChatName(chat)) continue
+      if (++scanned > 300) break
+      try {
+        const senderName = await this.db.recentSenderName(chat.jid)
+        if (senderName) await this.db.upsertChat(chat.jid, { notify: senderName })
+      } catch {
+        // ignore
       }
     }
   }
@@ -1552,6 +1625,17 @@ export class WaClient {
     } catch {
       if (chat && !chat.avatarFetchedAt) await this.db.updateChat(jid, { avatarFetchedAt: now })
       return chat?.avatar
+    }
+  }
+
+  /** Full-size profile picture for the avatar viewer; falls back to the preview URL. */
+  async getFullAvatar(jid: string, fallback?: string | null): Promise<string | null | undefined> {
+    const sock = this.sock
+    if (!sock) return fallback ?? undefined
+    try {
+      return (await sock.profilePictureUrl(jid, 'image', 15000)) || fallback || null
+    } catch {
+      return fallback ?? null
     }
   }
 
@@ -1849,21 +1933,24 @@ export class WaClient {
 
     const text = previewText(content) || parsed.text || ''
 
-    // enrich contacts from pushName (direct chats & group senders when they are PN jids)
-    if (!fromMe && msg.pushName && senderJid) {
-      const isPhoneJid = senderJid.endsWith('@s.whatsapp.net')
-      const known = this.db.getContact(senderJid) || this.db.getContact(chatJid)
-      if (isPhoneJid && !isStatus && !isNewsletter) {
-        if (!known || (!known.name && known.notify !== msg.pushName)) {
-          try {
-            await this.db.upsertContact({ jid: senderJid, phone: jidUser(senderJid), notify: msg.pushName })
-          } catch {
-            // ignore
-          }
+    // Enrich contacts from the sender's push name. LID-addressed senders (how
+    // QR-linked accounts see most peers) are stored under their LID too, so a
+    // chat gets a real display name before the phone-number mapping arrives.
+    if (!fromMe && msg.pushName && senderJid && !isStatus && !isNewsletter) {
+      const isLid = senderJid.endsWith('@lid')
+      const known = this.db.getContact(senderJid) || (isLid ? this.db.findContactByLidOrPhone(senderJid) : undefined)
+      if (!known || (!known.name && known.notify !== msg.pushName)) {
+        try {
+          await this.db.upsertContact({
+            jid: senderJid,
+            phone: jidToPhone(senderJid) || undefined,
+            ...(isLid ? { lid: senderJid } : {}),
+            notify: msg.pushName,
+          })
+        } catch {
+          // ignore
         }
       }
-    } else if (fromMe && isNewsletter) {
-      // nothing
     }
 
     // Determine whether this incoming direct message starts a brand-new conversation.
@@ -1879,27 +1966,17 @@ export class WaClient {
     const isNewInbound =
       isDirect && !fromMe && !priorHasConversation && (type === 'notify' || (type === 'append' && recentForStats))
 
-    // ensure chat row exists
+    // ensure chat row exists (direct chats take their name from the contact / push name)
     let chat = priorChat
+    const pushName = !fromMe && !isStatus && !isNewsletter ? msg.pushName || '' : ''
     if (!chat) {
       const initialName =
-        chatJid === 'status@broadcast'
-          ? 'Status'
-          : isGroup
-            ? this.db.getGroup(chatJid)?.subject || ''
-            : isNewsletter
-              ? ''
-              : (this.db.getContact(chatJid) ? contactDisplayName(this.db.getContact(chatJid)) : '') ||
-                (msg.pushName && fromMe ? '' : msg.pushName || '') ||
-                (jidToPhone(chatJid) ? formatPhone(jidToPhone(chatJid)) : jidUser(chatJid))
+        chatJid === 'status@broadcast' ? 'Status' : isGroup ? this.db.getGroup(chatJid)?.subject || '' : pushName
       chat = await this.db.upsertChat(chatJid, { type: chatTypeOf(chatJid), name: initialName })
-    } else if (!isStatus && chat.type === 'dm' && !fromMe && msg.pushName) {
-      // update preview-name if chat has no name yet
-      if (!chat.name || chat.name === formatPhone(chat.phone)) {
-        if (!this.db.getContact(chatJid)?.name) {
-          await this.db.upsertChat(chatJid, { name: msg.pushName })
-        }
-      }
+    } else if (chat.type === 'dm' && pushName && chat.notify !== pushName) {
+      // a changed push name re-names chats that have no address-book name
+      await this.db.upsertChat(chatJid, { notify: pushName })
+      chat = this.db.getChat(chatJid) || chat
     }
 
     const senderName = fromMe
@@ -2757,7 +2834,7 @@ export class WaClient {
       const type = chatTypeOf(chatJid)
       await this.db.upsertChat(chatJid, {
         type,
-        name: jidIsGroup(chatJid) ? g?.subject : c ? contactDisplayName(c) : jidToPhone(chatJid) ? formatPhone(jidToPhone(chatJid)) : jidUser(chatJid),
+        name: jidIsGroup(chatJid) ? g?.subject : c ? contactDisplayName(c) : jidPlaceholderLabel(chatJid),
       })
       // Proactively starting a brand-new direct conversation counts as 圈粉.
       if (type === 'dm') {
@@ -3699,13 +3776,54 @@ export class WaClient {
 
   private async appStateKeyReady(): Promise<boolean> {
     const creds = this.auth?.state.creds
-    const keyId = creds?.myAppStateKeyId
+    const keyId = creds?.myAppStateKeyId || this.appStateKeyIdHint
     if (!keyId || !this.auth) return false
     try {
       const { [keyId]: key } = await this.auth.state.keys.get('app-state-sync-key', [keyId])
-      return !!key
+      if (!key) return false
+      // Baileys writes app-state patches with creds.myAppStateKeyId; adopt the key
+      // the phone shared for an imported session.
+      if (!creds?.myAppStateKeyId && creds) {
+        creds.myAppStateKeyId = keyId
+        await this.auth.saveCreds().catch(() => {})
+      }
+      return true
     } catch {
       return false
+    }
+  }
+
+  /**
+   * Imported sessions have no app-state sync key. Server patches name the key id
+   * they are encrypted with; ask the account's other devices (the phone) to share
+   * it — the reply is handled by Baileys (APP_STATE_SYNC_KEY_SHARE), which then
+   * re-syncs the blocked collections.
+   */
+  private onAppStateKeyMissing(ids: string[]) {
+    const sock = this.sock
+    if (!sock || !ids?.length) return
+    this.appStateKeyIdHint = ids[ids.length - 1]
+    const now = Date.now()
+    if (now - this.appStateKeyRequestAt < 15000) return
+    this.appStateKeyRequestAt = now
+    try {
+      const meJid = this.snapshot.me?.jid || this.auth?.state?.creds?.me?.id
+      if (!meJid || !sock.relayMessage || !this.B) return
+      void Promise.resolve(
+        sock.relayMessage(
+          meJid,
+          {
+            protocolMessage: {
+              type: this.B.proto.Message.ProtocolMessage.Type.APP_STATE_SYNC_KEY_REQUEST,
+              appStateSyncKeyRequest: { keyIds: ids.slice(0, 5).map((id) => ({ keyId: Buffer.from(id, 'base64') })) },
+            },
+          },
+          { additionalAttributes: { category: 'peer' } },
+        ),
+      ).catch((err: any) => console.warn('[client] app-state key request failed', err?.message || err))
+      this.diag(`app-state-key-request ${ids.length}`)
+    } catch {
+      // ignore
     }
   }
 
@@ -3713,33 +3831,85 @@ export class WaClient {
   private async ensureAppStateKey(sock: any, collections: string[]): Promise<boolean> {
     if (await this.appStateKeyReady()) return true
     try {
+      // Reading the collection reveals the key id in use (onAppStateKeyMissing)
+      // and resynchronizes the state after a key arrives.
       await Promise.resolve(sock.resyncAppState?.(collections, false))
     } catch (err) {
       console.warn('[client] resync app state failed', err)
     }
-    try {
-      const keyId = this.auth?.state.creds?.myAppStateKeyId
-      const meJid = this.snapshot.me?.jid || this.auth?.state.creds?.me?.id
-      if (keyId && meJid && sock.relayMessage && this.B) {
-        await sock.relayMessage(
-          meJid,
-          {
-            protocolMessage: {
-              type: this.B.proto.Message.ProtocolMessage.Type.APP_STATE_SYNC_KEY_REQUEST,
-              appStateSyncKeyRequest: { keyIds: [{ keyId: Buffer.from(keyId, 'base64') }] },
-            },
-          },
-          { additionalAttributes: { category: 'peer' } },
-        )
-      }
-    } catch (err) {
-      console.warn('[client] app-state key request failed', err)
-    }
-    const deadline = Date.now() + 3000
+    if (!(await this.appStateKeyReady())) this.onAppStateKeyMissing([this.appStateKeyIdHint || this.auth?.state?.creds?.myAppStateKeyId].filter(Boolean) as string[])
+    const deadline = Date.now() + 6000
     while (Date.now() < deadline && !(await this.appStateKeyReady())) {
       await new Promise((r) => setTimeout(r, 200))
     }
     return this.appStateKeyReady()
+  }
+
+  /**
+   * Save a remark (contact name) for a peer and push it to the phone's address
+   * book through app-state sync, so the name shows on the primary device and
+   * other linked devices as well. The local database is updated regardless.
+   */
+  async setContactRemark(jid: string, name: string): Promise<{ synced: boolean; error?: string }> {
+    const sock = this.requireSock()
+    const clean = String(name ?? '').trim()
+    if (!clean) throw new Error('备注不能为空')
+    const norm = jidNormalize(jid)
+    const contact = this.db.resolveContact(norm)
+    const phone = contact?.phone ? String(contact.phone).replace(/\D/g, '') : jidToPhone(norm)
+    const lid = contact?.lid || (norm.endsWith('@lid') ? norm : contact?.jid?.endsWith('@lid') ? contact.jid : undefined)
+    const pnJid = phone ? `${phone}@s.whatsapp.net` : ''
+
+    const saveLocal = () =>
+      this.db.upsertContact({
+        jid: pnJid || contact?.jid || norm,
+        ...(lid ? { lid } : {}),
+        ...(phone ? { phone } : {}),
+        ...(contact?.notify ? { notify: contact.notify } : {}),
+        name: clean,
+      })
+
+    if (!pnJid) {
+      // LID-only peer: no phone-number mapping yet, so nothing can be pushed. The
+      // remark stays local until the mapping arrives.
+      await saveLocal()
+      return { synced: false, error: '尚未获取到对方手机号，备注已保存在本机' }
+    }
+    const payload: any = {
+      fullName: clean,
+      firstName: clean,
+      saveOnPrimaryAddressbook: true,
+      ...(lid ? { lidJid: lid } : {}),
+    }
+    const edit = () => sock.addOrEditContact(pnJid, payload)
+    let synced = true
+    let error: string | undefined
+    try {
+      await edit()
+    } catch (err: any) {
+      const msg = String(err?.message || err)
+      try {
+        const missingKey = /app.?state key|not present/i.test(msg)
+        if (missingKey) {
+          // Imported sessions start without the app-state key: try to obtain it
+          // from the phone before giving up.
+          if (await this.ensureAppStateKey(sock, ['critical_unblock_low'])) await edit()
+          else throw new Error(NO_APP_STATE_KEY_MSG)
+        } else if (/not synchronized/i.test(msg)) {
+          await Promise.resolve(sock.resyncAppState?.(['critical_unblock_low'], false))
+          await edit()
+        } else {
+          throw err
+        }
+      } catch (err2: any) {
+        const raw = String(err2?.message || err2)
+        synced = false
+        error = raw === NO_APP_STATE_KEY_MSG ? `${raw}（备注已保存在本机）` : /app.?state key|not present/i.test(raw) ? '应用状态同步密钥尚未就绪' : raw
+        this.diag(`contact-remark-sync-failed ${error.slice(0, 160)}`)
+      }
+    }
+    await saveLocal()
+    return { synced, error }
   }
 
   /** Batch WhatsApp-registration check via USync; falls back to individual queries for unusual id formats. */

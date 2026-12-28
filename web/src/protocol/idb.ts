@@ -132,6 +132,28 @@ export class IdbDatabase {
     return reqToPromise(idx.getAll(query)) as Promise<T[]>
   }
 
+  /** Up to `count` records for an indexed key (newest bucket entries first), without loading the whole bucket. */
+  async getLatestByIndex<T = any>(store: string, index: string, query: IDBValidKey, count = 30): Promise<T[]> {
+    const db = await this.open()
+    const tx = db.transaction(store, 'readonly')
+    const out: T[] = []
+    await new Promise<void>((resolve, reject) => {
+      const req = tx.objectStore(store).index(index).openCursor(query, 'prev')
+      req.onerror = () => reject(req.error)
+      req.onsuccess = () => {
+        const cur = req.result
+        if (!cur || out.length >= count) {
+          resolve()
+          return
+        }
+        out.push(cur.value as T)
+        cur.continue()
+      }
+    })
+    await txDone(tx)
+    return out
+  }
+
   async deleteByPrefix(store: string, prefix: string): Promise<void> {
     const db = await this.open()
     const tx = db.transaction(store, 'readwrite')

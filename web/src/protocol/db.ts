@@ -4,7 +4,7 @@
 // account that is currently open in the UI.
 
 import { STORES, getAccountIdb, type IdbDatabase } from './idb'
-import { formatPhone, jidNormalize, jidToPhone, parseIncoming, previewText } from './normalize'
+import { formatPhone, jidNormalize, jidPhoneLabel, jidPlaceholderLabel, jidToPhone, parseIncoming, previewText } from './normalize'
 import type { ChatDTO, ChatGroupDTO, ChatType, ContactDTO, GroupDTO, MessageDTO, StatusGroup } from './types'
 
 export type DbEvent =
@@ -46,11 +46,25 @@ export class AppDatabase {
   private loaded = false
   private activeChat: string | null = null
   private statusViewed = new Set<string>()
+  /** Own account identity; the "message yourself" chat is named after it. */
+  private ownMe: { jid?: string; lid?: string; name?: string } | null = null
 
   constructor(
     public readonly accountId: string,
     public readonly idb: IdbDatabase,
   ) {}
+
+  /** Record the signed-in account's own identity (kept in sync with the `me` meta key). */
+  setOwnIdentity(me: { jid?: string; lid?: string; name?: string } | null | undefined) {
+    this.ownMe = me && me.jid ? me : null
+  }
+
+  private isOwnJid(jid?: string | null): boolean {
+    const me = this.ownMe
+    if (!me || !jid) return false
+    const n = jidNormalize(jid)
+    return (!!me.jid && jidNormalize(me.jid) === n) || (!!me.lid && jidNormalize(me.lid) === n)
+  }
 
   on(fn: Listener): () => void {
     this.listeners.add(fn)
@@ -81,9 +95,21 @@ export class AppDatabase {
     for (const g of groups) this.groups.set(g.jid, g)
     if (Array.isArray(viewed)) this.statusViewed = new Set(viewed)
     this.loaded = true
+    this.setOwnIdentity(await this.idb.get<any>(STORES.kv, 'me').catch(() => undefined))
     await this.migrateLidContacts()
     await this.mergeAllLidChats()
+    await this.repairChatNames()
     await this.migrateStubSystemTexts()
+  }
+
+  /** Contact record for a peer JID, matching LID ↔ phone number aliases too. */
+  resolveContact(jid?: string | null): ContactDTO | undefined {
+    return this.getContact(jid) || this.findContactByLidOrPhone(jid)
+  }
+
+  /** Whether a chat currently shows a raw identifier/phone placeholder instead of a real name. */
+  isPlaceholderChatName(chat: Pick<ChatDTO, 'jid' | 'name' | 'phone' | 'type'>): boolean {
+    return isPlaceholderChatName(chat)
   }
 
   /** Resolve a participant JID/phone inside a chat to a display name (for stored group-event stubs). */
@@ -327,6 +353,7 @@ export class AppDatabase {
   }
   async setMeta(key: string, value: any): Promise<void> {
     await this.idb.put(STORES.kv, value, key)
+    if (key === 'me') this.setOwnIdentity(value)
     this.emit({ type: 'meta', key, value })
   }
 
@@ -433,6 +460,15 @@ export class AppDatabase {
       ? `${phone}@s.whatsapp.net`
       : pnFromExisting || (jid.endsWith('@s.whatsapp.net') ? jid : lid || jid)
 
+    // Names the peer had before this update; a chat still showing one of them follows the rename.
+    const prevNames = new Set<string>()
+    for (const c of matches) {
+      for (const v of [c.name, c.notify, c.username, c.verifiedName, contactDisplayName(c)]) {
+        const t = String(v || '').trim()
+        if (t) prevNames.add(t)
+      }
+    }
+
     let base: ContactDTO | undefined
     for (const c of matches) {
       if (!base) {
@@ -475,11 +511,11 @@ export class AppDatabase {
     await this.idb.put(STORES.contacts, base)
     this.emit({ type: 'contact', contact: base })
 
-    await this.syncChatFromContact(base)
+    await this.syncChatFromContact(base, prevNames)
     return base
   }
 
-  private async syncChatFromContact(c: ContactDTO) {
+  private async syncChatFromContact(c: ContactDTO, prevNames?: Set<string>) {
     const jids = new Set<string>()
     jids.add(c.jid)
     if (c.lid) jids.add(c.lid)
@@ -497,10 +533,18 @@ export class AppDatabase {
       const chat = this.chats.get(jid)
       if (!chat || chat.type !== 'dm') continue
       let changed = false
-      const name = contactDisplayName(c)
-      if (name && chat.name !== name && (!chat.name || chat.name === formatPhone(chat.phone) || chat.name === jidUserOf(chat.jid))) {
-        chat.name = name
-        changed = true
+      const realName = contactRealName(c)
+      const name = realName || contactDisplayName(c)
+      if (name && chat.name !== name) {
+        const current = String(chat.name || '').trim()
+        const stale =
+          this.isIdName(chat, c) ||
+          (!!prevNames && prevNames.has(current)) ||
+          (!!realName && current === String(chat.notify || '').trim())
+        if (stale) {
+          chat.name = name
+          changed = true
+        }
       }
       if (c.phone && chat.phone !== c.phone) {
         chat.phone = c.phone
@@ -653,22 +697,16 @@ export class AppDatabase {
     }
     Object.assign(chat, patch)
     if (chat.type === 'dm') {
-      const contact = this.getContact(jid)
+      const contact = this.resolveContact(jid)
       if (contact) {
-        if (!patch.name) {
-          const dn = contactDisplayName(contact)
-          if (dn) chat.name = dn
-        }
-        if (!chat.phone) chat.phone = contact.phone || jidToPhone(jid)
+        if (!chat.phone) chat.phone = contact.phone || jidToPhone(jid) || undefined
         if (chat.avatar === undefined && contact.avatar !== undefined) chat.avatar = contact.avatar
       } else if (!chat.phone) {
-        chat.phone = jidToPhone(jid)
+        chat.phone = jidToPhone(jid) || undefined
       }
-      if (!chat.name) chat.name = chat.phone ? formatPhone(chat.phone) : jidUserOf(jid)
+      chat.name = this.resolveDmName(jid, chat, patch.name)
     } else if (chat.type === 'group') {
-      const g = this.groups.get(jid)
-      if (g?.subject) chat.name = g.subject
-      if (!chat.name) chat.name = patch.name || 'Group'
+      chat.name = this.resolveGroupName(jid, chat, patch.name)
     } else if (chat.type === 'status') {
       chat.name = 'Status'
     }
@@ -676,6 +714,77 @@ export class AppDatabase {
     await this.idb.put(STORES.chats, chat)
     this.emit({ type: 'chat', chat })
     return chat
+  }
+
+  /**
+   * True when a chat's name is only an identifier: empty, a phone-number
+   * placeholder, "Group", or a LID/group id rendered as raw digits / "+digits"
+   * (how earlier builds displayed unknown peers).
+   */
+  private isIdName(chat: Pick<ChatDTO, 'jid' | 'name' | 'phone' | 'type'>, contact?: ContactDTO): boolean {
+    if (isPlaceholderChatName(chat)) return true
+    const current = String(chat.name || '').trim()
+    for (const j of [contact?.lid, contact?.jid, chat.jid]) {
+      const user = j ? jidUserOf(j) : ''
+      if (user && (current === user || current === `+${user}`)) return true
+    }
+    return false
+  }
+
+  /**
+   * Display name for a direct chat: address-book name → own account name →
+   * push name → existing real name → phone number → identifier placeholder.
+   * An explicit name (history sync) is only used while no real name is known.
+   * LIDs are internal identifiers and never rendered as phone numbers.
+   */
+  private resolveDmName(jid: string, chat: ChatDTO, patchName?: string): string {
+    const explicit = String(patchName || '').trim()
+    const contact = this.resolveContact(jid)
+    if (explicit && this.isIdName(chat, contact)) return explicit
+    const real = contactRealName(contact)
+    if (real) return real
+    if (this.isOwnJid(jid)) {
+      const own = String(this.ownMe?.name || '').trim()
+      if (own) return own
+    }
+    const notify = String(chat.notify || '').trim()
+    if (notify) return notify
+    if (!this.isIdName(chat, contact)) return String(chat.name || '').trim()
+    if (contact?.phone) return formatPhone(contact.phone)
+    return jidPlaceholderLabel(jid)
+  }
+
+  /** Display name for a group: subject when metadata is known, else a generic label. */
+  private resolveGroupName(jid: string, chat: ChatDTO, patchName?: string): string {
+    const subject = String(this.groups.get(jid)?.subject || '').trim()
+    if (subject) return subject
+    const explicit = String(patchName || '').trim()
+    if (explicit && this.isIdName(chat)) return explicit
+    if (!this.isIdName(chat)) return String(chat.name || '').trim()
+    return jidPlaceholderLabel(jid)
+  }
+
+  /**
+   * Self-heal chat names stored as raw identifiers / LID-as-phone
+   * placeholders by earlier builds. Idempotent; run at init and after history sync.
+   */
+  async repairChatNames() {
+    try {
+      for (const chat of this.chats.values()) {
+        const next =
+          chat.type === 'dm'
+            ? this.resolveDmName(chat.jid, chat)
+            : chat.type === 'group'
+              ? this.resolveGroupName(chat.jid, chat)
+              : chat.name
+        if (next && next !== chat.name) {
+          chat.name = next
+          await this.idb.put(STORES.chats, chat)
+        }
+      }
+    } catch (err) {
+      console.warn('[db] placeholder name migration failed', err)
+    }
   }
 
   async updateChat(jid: string, patch: Partial<ChatDTO>): Promise<ChatDTO | undefined> {
@@ -867,6 +976,15 @@ export class AppDatabase {
 
   getCachedMessages(chatJid: string): MessageDTO[] | undefined {
     return this.msgCache.get(chatJid)
+  }
+
+  /** Push name seen on a recent incoming message of a direct chat (for chats that have no contact name). */
+  async recentSenderName(chatJid: string): Promise<string | undefined> {
+    const ok = (m: MessageDTO | undefined) => !!m && !m.fromMe && !!m.senderName && m.content?.type !== 'system' && !m.revoked && !m.deleted
+    const cached = this.msgCache.get(chatJid)
+    if (cached) return [...cached].reverse().find(ok)?.senderName
+    const list = await this.idb.getLatestByIndex<MessageDTO>(STORES.messages, 'by_chat', chatJid, 30)
+    return list.find(ok)?.senderName
   }
 
   async findMessageByMsgId(msgId: string, chatHint?: string): Promise<MessageDTO | undefined> {
@@ -1107,7 +1225,7 @@ export class AppDatabase {
     this.emit({ type: 'group', group: g })
     const chat = this.chats.get(jid)
     if (chat) {
-      if (chat.name !== g.subject) chat.name = g.subject
+      if (g.subject && chat.name !== g.subject) chat.name = g.subject
       chat.ephemeral = g.ephemeral
       await this.idb.put(STORES.chats, chat)
       this.emit({ type: 'chat', chat })
@@ -1232,11 +1350,42 @@ function jidUserOf(jid: string): string {
 
 export function contactDisplayName(c: ContactDTO | undefined): string {
   if (!c) return ''
-  return c.name || c.notify || c.username || c.verifiedName || (c.phone ? formatPhone(c.phone) : '') || formatPhone(jidUserOf(c.jid))
+  return (
+    c.name ||
+    c.notify ||
+    c.username ||
+    c.verifiedName ||
+    (c.phone ? formatPhone(String(c.phone).replace(/\D/g, '')) : jidPhoneLabel(c.jid))
+  )
+}
+
+/**
+ * True when a chat's stored name is only a raw identifier/phone placeholder
+ * (e.g. "+346900000000", a LID shown as digits, "Group") rather than a name.
+ */
+export function isPlaceholderChatName(chat: Pick<ChatDTO, 'jid' | 'name' | 'phone' | 'type'>): boolean {
+  const name = String(chat.name || '').trim()
+  if (!name) return true
+  // labels generated for peers whose name is not known yet
+  if (name === 'WhatsApp 用户' || /^WhatsApp 用户（…\d{1,8}）$/.test(name)) return true
+  const user = jidUserOf(chat.jid)
+  if (user && (name === user || name === `+${user}`)) return true
+  if (chat.phone && name === formatPhone(chat.phone)) return true
+  if (chat.type === 'group' && (name === 'Group' || name === '群组')) return true
+  return false
 }
 
 export function chatDisplayName(chat: ChatDTO): string {
-  return chat.name || (chat.phone ? formatPhone(chat.phone) : jidUserOf(chat.jid))
+  if (!isPlaceholderChatName(chat)) return chat.name
+  const notify = String(chat.notify || '').trim()
+  if (notify) return notify
+  return jidPlaceholderLabel(chat.jid)
+}
+
+/** Name-only part of a contact (address-book name, push name, username…) without any phone fallback. */
+export function contactRealName(c: ContactDTO | undefined): string {
+  if (!c) return ''
+  return String(c.name || c.notify || c.username || c.verifiedName || '').trim()
 }
 
 // ---------------------------------------------------------------------------

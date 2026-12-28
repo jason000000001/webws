@@ -54,6 +54,7 @@ export type ModalState =
   | { type: 'broadcast' }
   | { type: 'stats' }
   | { type: 'readList'; chatJid: string; msgId: string }
+  | { type: 'avatar'; jid: string; name: string; url?: string | null; phone?: string }
 
 export interface ToastItem {
   id: number
@@ -714,7 +715,7 @@ export const useUi = create<UiState>((set, get) => ({
     resetIncomingTranslationQueue()
     if (targetChanged) {
       for (const m of get().messages) {
-        if (m.fromMe || m.content.type !== 'text') continue
+        if (m.content.type !== 'text') continue
         if (m.translatedText || m.translatedLang || m.translateError || m.translating) {
           updateMsgTranslationState(m.chatJid, m.msgId, {
             translatedText: undefined,
@@ -731,7 +732,7 @@ export const useUi = create<UiState>((set, get) => ({
         }
       }
     }
-    if (next.enabled !== false) enqueueIncomingTranslations(get().messages)
+    if (next.showTranslation !== false) enqueueIncomingTranslations(get().messages)
   },
 
   loadMedia: async (msg) => {
@@ -1116,8 +1117,10 @@ function updateMsgTranslationState(chatJid: string, msgId: string, patch: Partia
   void db.updateMessage(chatJid, msgId, patch, false).catch(() => {})
 }
 
+// Own sent messages are translated for display too (e.g. messages typed in /
+// auto-translated to a foreign language show a translation in the user's language).
 function qualifiesForIncomingTranslation(m: MessageDTO): boolean {
-  if (!m || m.fromMe || m.deleted || m.revoked) return false
+  if (!m || m.deleted || m.revoked) return false
   const c: any = m.content
   if (!c || c.type !== 'text') return false
   const text = String(c.text || m.text || '').trim()
@@ -1126,12 +1129,12 @@ function qualifiesForIncomingTranslation(m: MessageDTO): boolean {
   return true
 }
 
-/** Queue received text messages in the currently open chat for translation. */
+/** Queue text messages (received and own) in the currently open chat for display translation. */
 function enqueueIncomingTranslations(list: MessageDTO[] = []) {
   const st = useUi.getState()
   const cfg = st.translateSettings
   const { activeAccountId: accountId, activeChatJid: chatJid } = st
-  if (!accountId || !chatJid || !cfg || cfg.enabled === false) return
+  if (!accountId || !chatJid || !cfg || cfg.showTranslation === false) return
   const target = getIncomingTranslationTarget(cfg)
   const providers = normalizeTranslateProviders(cfg.enabledProviders)
   const generation = incomingTranslateGeneration
@@ -1139,7 +1142,7 @@ function enqueueIncomingTranslations(list: MessageDTO[] = []) {
   const candidates = list.length > 150 ? list.slice(-150) : list
   for (const m of candidates) {
     if (!m || m.chatJid !== chatJid) continue
-    if (!m.fromMe && m.translatedText && (m.translatedLang || '').toLowerCase() !== target.toLowerCase()) {
+    if (m.translatedText && (m.translatedLang || '').toLowerCase() !== target.toLowerCase()) {
       updateMsgTranslationState(m.chatJid, m.msgId, {
         translatedText: undefined,
         translatedLang: undefined,

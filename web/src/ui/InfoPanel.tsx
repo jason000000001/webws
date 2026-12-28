@@ -26,7 +26,7 @@ import {
 import { useActiveChat, useUi } from '../state/store'
 import { db, contactDisplayName, chatDisplayName } from '../protocol/db'
 import { wa } from '../protocol/client'
-import { formatPhone, jidIsGroup, jidNormalize, jidUser } from '../protocol/normalize'
+import { formatPhone, jidIsGroup, jidNormalize, jidUser, jidPlaceholderLabel, peerPhoneLabel } from '../protocol/normalize'
 import { formatBytes } from '../protocol/media'
 import type { ChatDTO, ContactDTO, GroupDTO, GroupParticipantDTO, MessageDTO } from '../protocol/types'
 import { Avatar, IconBtn, Modal, Spinner, Toggle, cn, copyText, formatFullTime } from './common'
@@ -70,6 +70,7 @@ function ContactInfo({ chat }: { chat: ChatDTO }) {
   const jumpToMessage = useUi((s) => s.jumpToMessage)
   const selectChat = useUi((s) => s.selectChat)
   const toast = useUi((s) => s.toast)
+  const setModal = useUi((s) => s.setModal)
   const [loading, setLoading] = useState(false)
   const [adding, setAdding] = useState(false)
   const [localAbout, setLocalAbout] = useState<string | undefined>(chat.about)
@@ -188,7 +189,14 @@ function ContactInfo({ chat }: { chat: ChatDTO }) {
     <>
     <div className="pb-8">
       <div className="flex flex-col items-center border-b border-[var(--border-color)] px-6 py-7">
-        <Avatar jid={chat.jid} name={name} url={chat.avatar} size={132} onClick={() => void run(() => wa.refreshAvatar(chat.jid, true))} />
+        <Avatar
+          jid={chat.jid}
+          name={name}
+          url={chat.avatar}
+          size={132}
+          title="点击查看大图"
+          onClick={() => setModal({ type: 'avatar', jid: chat.jid, name, url: chat.avatar, phone })}
+        />
         <div className="mt-4 max-w-full break-words text-center text-[20px] font-medium">{name}</div>
         {phone && <div className="mt-1 text-[14px] text-[var(--text-secondary)]">{formatPhone(phone)}</div>}
         {chat.type === 'newsletter' && <div className="mt-1 text-[12px] text-[var(--text-muted)]">频道</div>}
@@ -395,6 +403,7 @@ function GroupInfo({ chat }: { chat: ChatDTO }) {
   const groups = useUi((s) => s.groups)
   const selectChat = useUi((s) => s.selectChat)
   const toast = useUi((s) => s.toast)
+  const setModal = useUi((s) => s.setModal)
   const [loading, setLoading] = useState(false)
   const [editingSubject, setEditingSubject] = useState(false)
   const [subjectDraft, setSubjectDraft] = useState('')
@@ -479,7 +488,7 @@ function GroupInfo({ chat }: { chat: ChatDTO }) {
 
   const pName = (p: GroupParticipantDTO) => {
     const c = db.getContact(p.jid) || (p.lid ? db.getContact(p.lid) : undefined)
-    return c?.name || c?.username || c?.verifiedName || p.name || p.notify || contactDisplayName(c) || (p.phone ? '' : p.phone || '') || formatPhone(p.phone || jidUser(p.lid || p.jid))
+    return c?.name || c?.username || c?.verifiedName || p.name || p.notify || contactDisplayName(c) || (p.phone ? '' : p.phone || '') || peerPhoneLabel(p.phone, p.lid || p.jid) || jidPlaceholderLabel(p.jid)
   }
 
   const copyInvite = async () => {
@@ -535,7 +544,7 @@ function GroupInfo({ chat }: { chat: ChatDTO }) {
       r.name ||
       r.notify ||
       (c ? contactDisplayName(c) : '') ||
-      (r.phone ? formatPhone(r.phone) : formatPhone(jidUser(r.lid || r.jid)))
+      (r.phone ? formatPhone(r.phone) : jidPlaceholderLabel(r.lid || r.jid))
     )
   }
   const joinRequestMethodText = (r: (typeof joinRequests)[number]) => {
@@ -595,7 +604,15 @@ function GroupInfo({ chat }: { chat: ChatDTO }) {
       {/* Header */}
       <div className="flex flex-col items-center border-b border-[var(--border-color)] px-6 py-7">
         <div className="relative">
-          <Avatar jid={chat.jid} name={group.subject} url={chat.avatar} size={132} group onClick={() => void run(() => wa.refreshAvatar(chat.jid, true))} />
+          <Avatar
+            jid={chat.jid}
+            name={group.subject}
+            url={chat.avatar}
+            size={132}
+            group
+            title="点击查看大图"
+            onClick={() => setModal({ type: 'avatar', jid: chat.jid, name: group.subject, url: chat.avatar })}
+          />
           {canEditInfo && (
             <>
               <button

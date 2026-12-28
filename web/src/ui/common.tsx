@@ -117,11 +117,13 @@ interface AvatarProps {
   className?: string
   group?: boolean
   onClick?: () => void
+  /** Tooltip / accessible label for the clickable avatar button. */
+  title?: string
   ring?: 'unseen' | 'seen' | null
   muted?: boolean
 }
 
-export function Avatar({ jid, name, url, size = 40, className, group, onClick, ring, muted }: AvatarProps) {
+export function Avatar({ jid, name, url, size = 40, className, group, onClick, title, ring, muted }: AvatarProps) {
   const [failed, setFailed] = useState(false)
   useEffect(() => {
     setFailed(false)
@@ -162,7 +164,7 @@ export function Avatar({ jid, name, url, size = 40, className, group, onClick, r
   )
   if (onClick) {
     return (
-      <button type="button" onClick={onClick} className="shrink-0 rounded-full focus:outline-none">
+      <button type="button" onClick={onClick} title={title} aria-label={title} className="shrink-0 cursor-zoom-in rounded-full focus:outline-none">
         {wrapped}
       </button>
     )

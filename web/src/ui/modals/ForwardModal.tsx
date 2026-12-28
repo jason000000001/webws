@@ -3,7 +3,7 @@ import { Search, Check, Loader2, Forward } from 'lucide-react'
 import { useUi } from '../../state/store'
 import { db, chatDisplayName } from '../../protocol/db'
 import { wa } from '../../protocol/client'
-import { jidIsGroup, jidUser } from '../../protocol/normalize'
+import { jidIsGroup, jidUser, jidPlaceholderLabel } from '../../protocol/normalize'
 import { Avatar, Modal, cleanPhone, cn } from '../common'
 
 export function ForwardModal() {
@@ -41,7 +41,7 @@ export function ForwardModal() {
     }
     for (const c of contacts) {
       if (!c.jid.endsWith('@s.whatsapp.net') || seen.has(c.jid) || c.jid === currentChatJid) continue
-      items.push({ jid: c.jid, name: c.name || c.notify || (c.phone ? `+${c.phone}` : jidUser(c.jid)), avatar: c.avatar, group: false })
+      items.push({ jid: c.jid, name: c.name || c.notify || jidPlaceholderLabel(c.jid), avatar: c.avatar, group: false })
     }
     return items
       .filter((it) => {

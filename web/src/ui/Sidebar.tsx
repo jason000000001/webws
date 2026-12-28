@@ -45,7 +45,7 @@ import { db, contactDisplayName, chatDisplayName } from '../protocol/db'
 import { wa } from '../protocol/client'
 import { formatPhone, jidIsGroup, jidUser } from '../protocol/normalize'
 import { accountUidFromMe, contactIdFromJid, fetchContactProfile, saveContactProfile, type ContactProfile } from '../state/backend'
-import type { ChatDTO, ChatGroupDTO } from '../protocol/types'
+import type { ChatDTO, ChatGroupDTO, ContactDTO } from '../protocol/types'
 import { Avatar, IconBtn, Tooltip, cn, formatChatTime } from './common'
 import { ContextMenu, type MenuItem } from './ContextMenu'
 import { AppStatusBar } from './StatusBar'
@@ -103,8 +103,7 @@ export function ChatListColumn() {
   const isGroupChat = (c: ChatDTO) => c.type === 'group' || jidIsGroup(c.jid)
   const isSavedContactChat = (c: ChatDTO) => {
     if (c.type !== 'dm' || isGroupChat(c)) return false
-    const contact = db.getContact(c.jid)
-    return !!String(contact?.name || '').trim()
+    return !!String(db.resolveContact(c.jid)?.name || '').trim()
   }
   const isStrangerChat = (c: ChatDTO) => c.type === 'dm' && !isGroupChat(c) && !isSavedContactChat(c)
 
@@ -113,23 +112,35 @@ export function ChatListColumn() {
     [chats, showArchived],
   )
 
+  /** Address-book contacts without a conversation, listed by the "联系人" tab (click to start chatting). */
+  const contactOnly = useMemo(() => {
+    if (filter !== 'contacts' || showArchived) return [] as ContactDTO[]
+    const q = search.trim().toLowerCase()
+    const listed = new Set(scopeChats.map((c) => c.jid))
+    const seen = new Set<string>()
+    const out: ContactDTO[] = []
+    for (const c of contacts) {
+      const name = String(c.name || '').trim()
+      if (!name || !c.jid || jidIsGroup(c.jid)) continue
+      if (listed.has(c.jid) || (c.lid && listed.has(c.lid)) || (c.phone && listed.has(`${c.phone}@s.whatsapp.net`))) continue
+      const key = c.phone || c.jid
+      if (seen.has(key)) continue
+      seen.add(key)
+      if (q && !name.toLowerCase().includes(q) && !(c.phone || '').includes(q) && !(c.notify || '').toLowerCase().includes(q)) continue
+      out.push(c)
+    }
+    return out.sort((a, b) => String(a.name).localeCompare(String(b.name), 'zh-Hans-CN'))
+  }, [filter, showArchived, contacts, scopeChats, search])
+
   const filterCounts = useMemo(() => {
     return {
       all: scopeChats.length,
       unread: scopeChats.filter((c) => c.unread > 0).length,
       groups: scopeChats.filter((c) => c.type === 'group' || jidIsGroup(c.jid)).length,
-      contacts: scopeChats.filter((c) => {
-        if (c.type !== 'dm' || jidIsGroup(c.jid)) return false
-        const contact = db.getContact(c.jid)
-        return !!String(contact?.name || '').trim()
-      }).length,
-      strangers: scopeChats.filter((c) => {
-        if (c.type !== 'dm' || jidIsGroup(c.jid)) return false
-        const contact = db.getContact(c.jid)
-        return !String(contact?.name || '').trim()
-      }).length,
+      contacts: scopeChats.filter(isSavedContactChat).length + contactOnly.length,
+      strangers: scopeChats.filter(isStrangerChat).length,
     }
-  }, [scopeChats, contacts])
+  }, [scopeChats, contacts, contactOnly])
 
   const visibleChats = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -144,7 +155,7 @@ export function ChatListColumn() {
         const name = chatDisplayName(c).toLowerCase()
         const preview = (c.lastMsgText || '').toLowerCase()
         const phone = (c.phone || '').toLowerCase()
-        const remark = (db.getContact(c.jid)?.name || '').toLowerCase()
+        const remark = (db.resolveContact(c.jid)?.name || '').toLowerCase()
         if (!name.includes(q) && !preview.includes(q) && !phone.includes(q) && !remark.includes(q)) return false
       }
       return true
@@ -155,6 +166,8 @@ export function ChatListColumn() {
     })
     return list
   }, [chats, search, filter, showArchived, contacts])
+
+  const openChatByJid = useUi((s) => s.openChatByJid)
 
   const groupedChats = useMemo(() => {
     const byGroup = new Map<string, ChatDTO[]>()
@@ -229,23 +242,20 @@ export function ChatListColumn() {
       return
     }
     try {
-      await db.updateChat(chat.jid, { name: v })
-      // Keep the contact's saved name in sync so group message sender labels
-      // and contact info also show the remark.
       if (chat.type === 'dm' && !jidIsGroup(chat.jid)) {
-        const c = db.getContact(chat.jid)
-        try {
-          await db.upsertContact({
-            jid: c?.jid || chat.jid,
-            lid: c?.lid,
-            phone: c?.phone || chat.phone,
-            name: v,
-          })
-        } catch {
-          // ignore contact sync failure; chat name is already updated
-        }
+        // For direct chats the remark is the contact's address-book name, so it
+        // is pushed to the phone (app-state sync) as well; the local contact and
+        // chat follow automatically. Group remarks stay local.
+        const result = await wa.setContactRemark(chat.jid, v)
+        await db.updateChat(chat.jid, { name: v })
+        toast(
+          result.synced ? '备注已更新，并已同步到手机通讯录' : `备注已更新（未同步到手机：${result.error || '同步失败'}）`,
+          result.synced ? 'success' : 'info',
+        )
+      } else {
+        await db.updateChat(chat.jid, { name: v })
+        toast('备注已更新', 'success')
       }
-      toast('备注已更新', 'success')
       // Sync the remark to the backend contact profile without blocking the UI.
       if (chat.type === 'dm' && !jidIsGroup(chat.jid)) {
         void (async () => {
@@ -317,15 +327,15 @@ export function ChatListColumn() {
     toast('联系人信息已保存', 'success')
     if (!chat) return
     const remarkNick = String(saved.Remark?.NickName || '').trim()
-    if (remarkNick && remarkNick !== String(db.getContact(chat.jid)?.name || '')) {
+    if (remarkNick && remarkNick !== String(db.resolveContact(chat.jid)?.name || '')) {
       try {
-        const c = db.getContact(chat.jid)
-        await db.upsertContact({
-          jid: c?.jid || chat.jid,
-          lid: c?.lid,
-          phone: c?.phone || chat.phone,
-          name: remarkNick,
-        })
+        if (chat.type === 'dm' && !jidIsGroup(chat.jid)) {
+          // push the new remark to the phone's address book too
+          await wa.setContactRemark(chat.jid, remarkNick)
+        } else {
+          const c = db.getContact(chat.jid)
+          await db.upsertContact({ jid: c?.jid || chat.jid, lid: c?.lid, phone: c?.phone || chat.phone, name: remarkNick })
+        }
         await db.updateChat(chat.jid, { name: remarkNick })
         await useUi.getState().refreshChats()
       } catch {
@@ -975,6 +985,16 @@ export function ChatListColumn() {
                 {!ungroupedCollapsed && <ul className="space-y-0.5">{groupedChats.ungrouped.map(renderChatRow)}</ul>}
               </div>
             )}
+            {contactOnly.length > 0 && (
+              <div className="mb-1">
+                <div className="px-2 py-2 text-[13px] font-medium text-[var(--text-secondary)]">通讯录联系人</div>
+                <ul className="space-y-0.5">
+                  {contactOnly.map((c) => (
+                    <ContactRow key={c.jid} contact={c} active={c.jid === activeChatJid} onClick={() => void openChatByJid(c.jid)} />
+                  ))}
+                </ul>
+              </div>
+            )}
             <button
               type="button"
               onClick={() => void promptNewGroup()}
@@ -983,7 +1003,7 @@ export function ChatListColumn() {
               <FolderPlus size={15} /> 新建分组
             </button>
           </div>
-        ) : visibleChats.length === 0 ? (
+        ) : visibleChats.length === 0 && contactOnly.length === 0 ? (
           <div className="mx-2 flex flex-col items-center rounded-2xl border border-dashed border-[var(--border-strong)] px-6 py-10 text-center text-[13px] text-[var(--text-secondary)]">
             <MessageCircle size={30} className="mb-2.5 opacity-40" />
             {search
@@ -993,7 +1013,7 @@ export function ChatListColumn() {
                 : filter === 'unread'
                   ? '没有未读消息'
                   : filter === 'contacts'
-                    ? '没有已保存联系人的会话'
+                    ? '没有已保存的联系人'
                     : filter === 'strangers'
                       ? '没有陌生人的会话'
                       : connected
@@ -1001,7 +1021,17 @@ export function ChatListColumn() {
                         : '正在连接并同步会话…'}
           </div>
         ) : (
-          <ul className="space-y-0.5 px-2">{visibleChats.map(renderChatRow)}</ul>
+          <ul className="space-y-0.5 px-2">
+            {visibleChats.map(renderChatRow)}
+            {contactOnly.map((c) => (
+              <ContactRow
+                key={c.jid}
+                contact={c}
+                active={c.jid === activeChatJid}
+                onClick={() => void openChatByJid(c.jid)}
+              />
+            ))}
+          </ul>
         )}
       </div>
 
@@ -1042,6 +1072,31 @@ export function ChatListColumn() {
         />
       )}
     </div>
+  )
+}
+
+/** Address-book contact without a conversation yet (shown in the "联系人" tab). */
+function ContactRow({ contact, active, onClick }: { contact: ContactDTO; active: boolean; onClick: () => void }) {
+  const name = String(contact.name || '').trim() || contactDisplayName(contact)
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={onClick}
+        className={cn(
+          'flex w-full items-center gap-3 rounded-2xl border px-3 py-2.5 text-left transition-colors',
+          active ? 'border-[var(--accent)]/15 bg-[var(--accent-soft)]' : 'border-transparent hover:bg-[var(--bg-hover)]',
+        )}
+      >
+        <Avatar jid={contact.jid} name={name} url={contact.avatar ?? undefined} size={46} />
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-[14.5px] font-medium text-[var(--text-primary)]">{name}</div>
+          <div className="mt-0.5 truncate text-[12.5px] text-[var(--text-secondary)]">
+            {contact.phone ? formatPhone(contact.phone) : contact.notify || '点击发起聊天'}
+          </div>
+        </div>
+      </button>
+    </li>
   )
 }
 

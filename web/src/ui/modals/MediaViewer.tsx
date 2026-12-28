@@ -3,7 +3,7 @@ import { X, ChevronLeft, ChevronRight, Download, Reply, Loader2, Play, Pause, Vo
 import { useUi } from '../../state/store'
 import { db, contactDisplayName } from '../../protocol/db'
 import { wa } from '../../protocol/client'
-import { formatPhone, jidUser } from '../../protocol/normalize'
+import { formatPhone, jidUser, jidPlaceholderLabel } from '../../protocol/normalize'
 import { formatClock } from '../chat/bubbleUtils'
 import { Avatar, formatFullTime } from '../common'
 
@@ -227,7 +227,7 @@ export function MediaViewer() {
       msg.senderName ||
       contactDisplayName(senderContact) ||
       (chat ? chat.name : '') ||
-      formatPhone(jidUser(msg.fromJid))
+      jidPlaceholderLabel(msg.fromJid)
   const caption = media.caption || (msg.content.type === 'text' ? msg.text : '') || ''
 
   const download = async () => {

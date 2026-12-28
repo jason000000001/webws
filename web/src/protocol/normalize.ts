@@ -47,9 +47,39 @@ export function jidToPhone(jid?: string | null): string | undefined {
 
 export function formatPhone(phone?: string | null): string {
   if (!phone) return ''
+  // A JID passed by mistake: only phone-number addresses may be formatted.
+  if (phone.includes('@')) return jidPhoneLabel(phone)
   const digits = phone.replace(/\D/g, '')
   if (!digits) return phone
   return `+${digits}`
+}
+
+/** Phone label for a peer that may carry a bare phone number and/or a JID (never formats a LID). */
+export function peerPhoneLabel(phone?: string | null, jid?: string | null): string {
+  if (phone && !phone.includes('@')) return formatPhone(phone)
+  return jidPhoneLabel(phone || jid)
+}
+
+/** Formatted phone number for a JID; empty when the address is not a phone number (LID, group, newsletter…). */
+export function jidPhoneLabel(jid?: string | null): string {
+  const digits = jidToPhone(jid)
+  return digits ? formatPhone(digits) : ''
+}
+
+/**
+ * Label for a peer that has no known name. LIDs are internal WhatsApp
+ * identifiers, not phone numbers, so they are never shown as "+…" — only a
+ * short suffix is kept so unnamed chats stay distinguishable.
+ */
+export function jidPlaceholderLabel(jid?: string | null): string {
+  if (!jid) return ''
+  const digits = jidToPhone(jid)
+  if (digits) return formatPhone(digits)
+  if (jidIsGroup(jid)) return '群组'
+  if (jidIsNewsletter(jid)) return '频道'
+  const user = jidUser(jid)
+  if (jidIsLid(jid)) return user ? `WhatsApp 用户（…${user.slice(-4)}）` : 'WhatsApp 用户'
+  return user
 }
 
 export function toNumber(v: any): number {

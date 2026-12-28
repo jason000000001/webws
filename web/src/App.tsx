@@ -26,6 +26,7 @@ import { BatchContactsModal } from './ui/modals/BatchContactsModal'
 import { BroadcastModal } from './ui/modals/BroadcastModal'
 import { StatsModal } from './ui/modals/StatsModal'
 import { ReadListModal } from './ui/modals/ReadListModal'
+import { AvatarViewer } from './ui/modals/AvatarViewer'
 import { GuidedTour } from './ui/GuidedTour'
 import { IncomingCallBanner } from './ui/IncomingCallBanner'
 import { Spinner, Toasts, cn } from './ui/common'
@@ -258,6 +259,7 @@ function Workspace() {
 
       <ForwardModal />
       <MediaViewer />
+      <AvatarViewer />
       <StatusViewer />
       <Toasts />
     </div>

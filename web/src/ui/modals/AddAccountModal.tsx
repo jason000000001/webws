@@ -151,10 +151,15 @@ export function AddAccountModal({ accountId }: { accountId?: string }) {
               <QrCode size={15} /> 改用二维码登录
             </button>
           </div>
-        ) : mode === 'phone' && snap.status !== 'qr' ? (
+        ) : mode === 'phone' ? (
           <div className="flex w-full flex-col items-center text-center">
             <h3 className="mb-2 text-[16px] font-medium">使用手机号码登录</h3>
             <p className="mb-5 text-[13px] leading-relaxed text-[var(--text-secondary)]">输入手机号码（包含国家区号），获取 8 位配对码。</p>
+            {showSpinner && (
+              <p className="mb-3 flex items-center justify-center gap-2 text-xs text-[var(--text-muted)]">
+                <Spinner size={14} /> 正在连接 WhatsApp 服务器…
+              </p>
+            )}
             <input
               autoFocus
               value={phone}

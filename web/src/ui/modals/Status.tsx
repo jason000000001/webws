@@ -3,7 +3,7 @@ import { X, Trash2, Loader2, Send, Type, Image as ImageIcon, Video, ChevronLeft,
 import { useUi } from '../../state/store'
 import { db, contactDisplayName } from '../../protocol/db'
 import { wa } from '../../protocol/client'
-import { formatPhone, jidUser } from '../../protocol/normalize'
+import { formatPhone, jidUser, jidPlaceholderLabel } from '../../protocol/normalize'
 import type { MessageDTO, StatusItem } from '../../protocol/types'
 import { Avatar, Modal, Spinner, cn, formatClock, formatMsgTime } from '../common'
 
@@ -119,7 +119,7 @@ export function StatusViewer() {
   const content = item.message.content
   const media = content.media
   const textBg = argbToHex((item.message.raw?.message?.extendedTextMessage as any)?.backgroundColor) || STATUS_BG[0]
-  const senderName = isOwn ? '我的状态' : group.senderName || contactDisplayName(db.getContact(group.sender)) || formatPhone(jidUser(group.sender))
+  const senderName = isOwn ? '我的状态' : group.senderName || contactDisplayName(db.getContact(group.sender)) || jidPlaceholderLabel(group.sender)
 
   const sendReply = async () => {
     const text = reply.trim()
