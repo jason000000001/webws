@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
-import { Moon, Sun, Volume2, Bell, Trash2, Info, LogOut } from 'lucide-react'
+import { Moon, Sun, Volume2,
+  Phone, Bell, Trash2, Info, LogOut } from 'lucide-react'
 import { useUi } from '../../state/store'
 import { getCachedAuthUser, logoutBackend } from '../../state/backend'
 import {
@@ -20,6 +21,8 @@ export function SettingsModal() {
   const setTheme = useUi((s) => s.setTheme)
   const setSoundEnabled = useUi((s) => s.setSoundEnabled)
   const setNotifyEnabled = useUi((s) => s.setNotifyEnabled)
+  const phoneIdentityCalls = useUi((s) => s.phoneIdentityCalls)
+  const setPhoneIdentityCalls = useUi((s) => s.setPhoneIdentityCalls)
   const toast = useUi((s) => s.toast)
 
   const [notifyInfo, setNotifyInfo] = useState(() => getNotificationSupport())
@@ -136,6 +139,16 @@ export function SettingsModal() {
                 </button>
                 <Toggle checked={soundEnabled} onChange={setSoundEnabled} />
               </div>
+            </div>
+            <div className="flex items-center justify-between gap-3 rounded-lg px-3 py-2.5">
+              <div className="flex items-center gap-3">
+                <Phone size={18} className="text-[var(--text-secondary)]" />
+                <div>
+                  <div className="text-sm">允许协议号通话</div>
+                  <div className="text-[12px] text-[var(--text-secondary)]">以手机身份登录的导入账号拨打/接听语音视频通话。实测有封号风险，默认关闭；扫码登录的账号不受影响。</div>
+                </div>
+              </div>
+              <Toggle checked={phoneIdentityCalls} onChange={setPhoneIdentityCalls} />
             </div>
             <div className="flex items-center justify-between gap-3 rounded-lg px-3 py-2.5">
               <div className="flex items-center gap-3">

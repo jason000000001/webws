@@ -15,6 +15,25 @@ import { startRingtone, stopRingtone } from './notify'
 
 export type CallPhase = 'incoming' | 'outgoing' | 'connecting' | 'active' | 'ended'
 
+/** Why a phone-identity account cannot call until the setting is turned on. */
+const PHONE_IDENTITY_NOTICE =
+  '协议号（手机身份登录）通话默认关闭：实测存在封号风险。如需使用，请在设置中开启「允许协议号通话」'
+
+/** False when the browser cannot use a microphone here; on plain HTTP it cannot. */
+function mediaAllowed(): boolean {
+  if (callsSupported()) return true
+  useUi.getState().toast(window.isSecureContext ? '此浏览器不支持通话所需的音频设备接口' : '通话需要 HTTPS：浏览器只在安全连接下允许使用麦克风和摄像头', 'error')
+  return false
+}
+
+/** False when the account is a phone-identity session and the user has not opted in. */
+function phoneIdentityAllowed(client: { usesPhoneIdentity(): boolean } | null): boolean {
+  if (!client?.usesPhoneIdentity()) return true
+  if (useUi.getState().phoneIdentityCalls) return true
+  useUi.getState().toast(PHONE_IDENTITY_NOTICE, 'error')
+  return false
+}
+
 export interface CallSession {
   /** The engine's call id; for a ringing call, the offer's. */
   id: string
@@ -99,6 +118,8 @@ export const useCall = create<CallStore>((set, get) => {
     acceptIncoming: async (video) => {
       const cur = get().session
       if (!cur || cur.phase !== 'incoming') return
+      if (!mediaAllowed()) return
+      if (!phoneIdentityAllowed(accounts.getClient(cur.accountId))) return
       // Claimed before the first await, so a second click cannot start a second accept.
       patch({ phase: 'connecting', status: 'connecting' })
       try {
@@ -296,6 +317,8 @@ class CallService {
     const client = accounts.getClient(accountId)
     if (!client) throw new Error('账号未连接')
     if (client.getSnapshot().status !== 'connected') throw new Error('账号尚未连接 WhatsApp')
+    if (!mediaAllowed()) return
+    if (!phoneIdentityAllowed(client)) return
     setPreparing(true)
     try {
       const voip = await preloadVoip()

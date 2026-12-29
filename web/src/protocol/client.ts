@@ -2371,6 +2371,14 @@ export class WaClient {
     return this.calls
   }
 
+  /**
+   * True for a session logged in as a phone (imported APP sessions), as opposed to a
+   * QR-linked companion. Call signalling differs between the two: see withPhoneCallIdentity.
+   */
+  usesPhoneIdentity(): boolean {
+    return !this.sock?.authState?.creds?.account
+  }
+
   /** Loads the call engine for the current socket without placing a call (settings self-test). */
   async loadCallEngine(): Promise<{ ok: true }> {
     const calls = await this.ensureCalls()

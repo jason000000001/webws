@@ -111,6 +111,8 @@ interface UiState {
   toasts: ToastItem[]
   theme: 'dark' | 'light'
   soundEnabled: boolean
+  /** Calls on phone-identity (imported APP) accounts; off by default because of the ban risk. */
+  phoneIdentityCalls: boolean
   notifyEnabled: boolean
   scrollToMsgId: string | null
   flashMsgId: string | null
@@ -153,6 +155,7 @@ interface UiState {
   setModal: (modal: ModalState) => void
   setTheme: (theme: 'dark' | 'light') => void
   setSoundEnabled: (v: boolean) => void
+  setPhoneIdentityCalls: (v: boolean) => void
   setNotifyEnabled: (v: boolean) => void
   setSearch: (s: string) => void
   setChatSearch: (s: string) => void
@@ -270,6 +273,7 @@ export const useUi = create<UiState>((set, get) => ({
   toasts: [],
   theme: initialTheme,
   soundEnabled: loadSetting('sound', true),
+  phoneIdentityCalls: loadSetting('phoneCalls', false),
   notifyEnabled: loadSetting('notify', true),
   scrollToMsgId: null,
   flashMsgId: null,
@@ -795,6 +799,10 @@ export const useUi = create<UiState>((set, get) => ({
     saveSetting('sound', v)
     set({ soundEnabled: v })
     if (v) playBeep()
+  },
+  setPhoneIdentityCalls: (v) => {
+    saveSetting('phoneCalls', v)
+    set({ phoneIdentityCalls: v })
   },
   setNotifyEnabled: (v) => {
     saveSetting('notify', v)

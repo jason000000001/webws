@@ -156,9 +156,14 @@ function CallCard() {
   const acceptIncoming = useCall((st) => st.acceptIncoming)
   const declineIncoming = useCall((st) => st.declineIncoming)
   const toggleMinimized = useCall((st) => st.toggleMinimized)
+  const phoneIdentityCalls = useUi((st) => st.phoneIdentityCalls)
   const peer = useCallPeer(s.accountId, s.peerJid)
   const live = s.phase === 'active'
   const ended = s.phase === 'ended'
+  const gated =
+    s.phase === 'incoming' &&
+    !phoneIdentityCalls &&
+    !!accounts.getClient(s.accountId)?.usesPhoneIdentity()
 
   return (
     <div
@@ -198,6 +203,9 @@ function CallCard() {
               )}
             </div>
             {s.error && <div className="mt-1 truncate text-[12px] text-[var(--danger)]">{s.error}</div>}
+            {gated && (
+              <div className="mt-1 text-[12px] text-[var(--text-secondary)]">该账号为协议号，通话默认关闭（实测有封号风险），可在设置中开启</div>
+            )}
           </div>
         </div>
 
