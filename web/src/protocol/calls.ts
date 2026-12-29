@@ -58,17 +58,11 @@ export function getVoip(): VoipModule | null {
 /** An ICE username this long is the mobile relay token, not a web relay's `auth_token`. */
 const MOBILE_RELAY_TOKEN_MIN_LENGTH = 128
 
-export interface RelayTunnel {
-  /** Opens a datagram tunnel to `ip:port` and resolves once it is connected. */
-  dial(endpoint: RelayEndpoint): Promise<RelayChannel>
-  describe(): string
-}
+let relayTunnel: RelayDialer | null = null
 
-let relayTunnel: RelayTunnel | null = null
-
-/** Installs the UDP relay gateway tunnel used for mobile-identity sessions. */
-export function setRelayTunnel(tunnel: RelayTunnel | null) {
-  relayTunnel = tunnel
+/** Installs the UDP relay gateway dialer used for mobile-identity sessions. */
+export function setRelayTunnel(dialer: RelayDialer | null) {
+  relayTunnel = dialer
 }
 
 export function hasRelayTunnel(): boolean {
@@ -90,31 +84,63 @@ export function createRelayDialer(voip: VoipModule): RelayDialer {
         new Error('该账号以手机端身份登录，通话需要经过 UDP 中转网关，但网关未配置（ERR_VOIP_NO_TUNNEL）'),
       )
     }
-    return tunnel.dial(endpoint).then((channel) => relayChannelAdapter(channel, events))
-  }
-}
-
-/** Adapts a plain datagram tunnel to the engine's `RelayEvents` + `RelayChannel` contract. */
-function relayChannelAdapter(channel: RelayChannel, events: RelayEvents): RelayChannel {
-  let closed = false
-  return {
-    send(packet) {
-      if (!closed) channel.send(packet)
-    },
-    close() {
-      if (closed) return
-      closed = true
-      try {
-        channel.close()
-      } finally {
-        events.onClose('tunnel closed')
-      }
-    },
-    bufferedAmount: () => channel.bufferedAmount?.() ?? 0,
+    return tunnel(endpoint, events)
   }
 }
 
 // ---------------------------------------------------------------- per-socket bridge
+
+/**
+ * The calling engine speaks WhatsApp Web's dialect of call signalling. Sessions
+ * logged in as a phone (imported APP sessions) are answered by the server as an
+ * Android client, and their stanzas have to look like one, or the server drops
+ * them silently: no companion's signed device identity ever (the reference
+ * Android implementation sends none, and the server ignores an offer that
+ * carries an empty one), and an offer with `device_class` and both audio rates.
+ *
+ * baileys-voip refuses to key a device with a PreKey message unless it has that
+ * identity, so the engine is handed an empty one to satisfy the check, and the
+ * node it then appends is removed again before the stanza goes out.
+ */
+export function withPhoneCallIdentity(sock: any): any {
+  const creds = sock?.authState?.creds
+  if (!creds || creds.account) return sock
+  return new Proxy(sock, {
+    get(target, prop) {
+      if (prop === 'authState') {
+        const auth = target.authState
+        return { ...auth, creds: { ...auth.creds, account: {} } }
+      }
+      if (prop === 'sendNode') {
+        return async (node: any) => {
+          if (node?.tag === 'call') shapePhoneCallStanza(node)
+          return target.sendNode(node)
+        }
+      }
+      return Reflect.get(target, prop, target)
+    },
+  })
+}
+
+/** Brings an outgoing `<call>` stanza in line with what the reference Android client sends. */
+export function shapePhoneCallStanza(node: any) {
+  const children = Array.isArray(node.content) ? node.content : []
+  for (const child of children) {
+    if (!Array.isArray(child?.content)) continue
+    child.content = child.content.filter(
+      (grandchild: any) =>
+        !(grandchild?.tag === 'device-identity' && !(grandchild.content?.length > 0)),
+    )
+    if (child.tag === 'offer') {
+      child.attrs ??= {}
+      if (!child.attrs.device_class) child.attrs.device_class = '2016'
+      const audio = child.content.filter((c: any) => c?.tag === 'audio')
+      if (audio.length && !audio.some((c: any) => c.attrs?.rate === '8000')) {
+        child.content.splice(child.content.indexOf(audio[0]), 0, { tag: 'audio', attrs: { rate: '8000', enc: 'opus' } })
+      }
+    }
+  }
+}
 
 export interface IncomingOfferInfo {
   accountId: string
@@ -147,7 +173,7 @@ export class SocketCalls {
     private onEvent: (event: SocketCallEvent) => void,
     private log: (line: string) => void,
   ) {
-    this.manager = voip.createCallManager(sock, { dialRelay: createRelayDialer(voip) })
+    this.manager = voip.createCallManager(withPhoneCallIdentity(sock), { dialRelay: createRelayDialer(voip) })
     this.manager.on('error', (err: any) => {
       this.log(`call-manager-error ${String(err?.message || err).slice(0, 200)}`)
       this.onEvent({ type: 'error', message: String(err?.message || err) })

@@ -7,6 +7,12 @@ import { wa } from './protocol/client'
 import { db } from './protocol/db'
 import { accounts } from './protocol/accounts'
 import { useUi } from './state/store'
+import { setRelayTunnel } from './protocol/calls'
+import { createGatewayRelayDialer } from './state/relayTunnel'
+
+// Media relays of mobile-identity sessions only speak UDP; browsers reach them through
+// the backend's UDP relay gateway.
+setRelayTunnel(createGatewayRelayDialer())
 
 // Debug handle for inspection from the browser console / automation
 ;(window as any).__webws = { wa, db, accounts, useUi }

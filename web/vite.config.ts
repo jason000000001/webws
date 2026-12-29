@@ -297,6 +297,12 @@ export default defineConfig({
         target: process.env.WEBWS_BACKEND || 'http://127.0.0.1:49593',
         changeOrigin: true,
       },
+      // Call media tunnel (UDP relay gateway). Must precede '/ws' to win the prefix match.
+      '/ws/udp-relay': {
+        target: process.env.WEBWS_UDP_RELAY || process.env.WEBWS_BACKEND || 'http://127.0.0.1:49593',
+        changeOrigin: true,
+        ws: true,
+      },
       '/ws': {
         target: process.env.WEBWS_BACKEND || 'http://127.0.0.1:49593',
         changeOrigin: true,
