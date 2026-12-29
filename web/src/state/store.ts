@@ -1025,6 +1025,8 @@ export const useUi = create<UiState>((set, get) => ({
       if (status === 'offer') {
         // Old offline offers are missed-call replays, not live ringing calls.
         if (call?.offline) return
+        // With the call engine up, the call overlay owns the ringing call.
+        if (accounts.getClient(accountId)?.getSocketCalls()) return
         const cur = get().incomingCall
         if (cur && cur.id === id) return
         set({

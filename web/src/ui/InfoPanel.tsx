@@ -22,11 +22,14 @@ import {
   Users,
   UserCheck,
   Camera,
+  Phone,
+  Video,
 } from 'lucide-react'
 import { useActiveChat, useUi } from '../state/store'
 import { db, contactDisplayName, chatDisplayName } from '../protocol/db'
 import { wa } from '../protocol/client'
 import { formatPhone, jidIsGroup, jidNormalize, jidUser, jidPlaceholderLabel, peerPhoneLabel } from '../protocol/normalize'
+import { callsSupported, useCall } from '../state/calls'
 import { formatBytes } from '../protocol/media'
 import type { ChatDTO, ContactDTO, GroupDTO, GroupParticipantDTO, MessageDTO } from '../protocol/types'
 import { Avatar, IconBtn, Modal, Spinner, Toggle, cn, copyText, formatFullTime } from './common'
@@ -71,6 +74,8 @@ function ContactInfo({ chat }: { chat: ChatDTO }) {
   const selectChat = useUi((s) => s.selectChat)
   const toast = useUi((s) => s.toast)
   const setModal = useUi((s) => s.setModal)
+  const activeAccountId = useUi((s) => s.activeAccountId)
+  const startCall = useCall((s) => s.startCall)
   const [loading, setLoading] = useState(false)
   const [adding, setAdding] = useState(false)
   const [localAbout, setLocalAbout] = useState<string | undefined>(chat.about)
@@ -202,6 +207,27 @@ function ContactInfo({ chat }: { chat: ChatDTO }) {
         {chat.type === 'newsletter' && <div className="mt-1 text-[12px] text-[var(--text-muted)]">频道</div>}
         {isBlocked && <div className="mt-2 rounded-full bg-red-500/15 px-3 py-1 text-xs text-[var(--danger)]">已屏蔽此联系人</div>}
       </div>
+
+      {chat.type !== 'newsletter' && callsSupported() && (
+        <div className="grid grid-cols-2 gap-2 border-b border-[var(--border-color)] px-4 py-3">
+          <button
+            type="button"
+            onClick={() => { if (activeAccountId) void startCall(activeAccountId, chat.jid, false) }}
+            className="flex items-center justify-center gap-2 rounded-lg bg-[var(--bg-input)] py-2 text-[13px] text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+          >
+            <Phone size={16} className="text-[var(--accent-2)]" />
+            语音通话
+          </button>
+          <button
+            type="button"
+            onClick={() => { if (activeAccountId) void startCall(activeAccountId, chat.jid, true) }}
+            className="flex items-center justify-center gap-2 rounded-lg bg-[var(--bg-input)] py-2 text-[13px] text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+          >
+            <Video size={16} className="text-[var(--accent-2)]" />
+            视频通话
+          </button>
+        </div>
+      )}
 
       {(about || loading) && (
         <div className="border-b border-[var(--border-color)] px-5 py-4">

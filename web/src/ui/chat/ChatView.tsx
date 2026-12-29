@@ -22,6 +22,8 @@ import {
   Pin,
   PinOff,
   UserCheck,
+  Phone,
+  Video,
 } from 'lucide-react'
 import { useActiveChat, useUi } from '../../state/store'
 import { db, contactDisplayName, chatDisplayName } from '../../protocol/db'
@@ -32,6 +34,7 @@ import type { ChatDTO, MessageDTO } from '../../protocol/types'
 import { Avatar, IconBtn, Spinner, cn, copyText, formatDayLabel, formatLastSeen, sameDay } from '../common'
 import { MessageBubble, SystemMessage } from './MessageBubble'
 import { Composer, emitComposerFiles } from './Composer'
+import { callsSupported, useCall } from '../../state/calls'
 
 export function ChatView() {
   const chat = useActiveChat()
@@ -52,6 +55,7 @@ export function ChatView() {
   const jumpToMessage = useUi((s) => s.jumpToMessage)
   const toast = useUi((s) => s.toast)
   const activeAccountId = useUi((s) => s.activeAccountId)
+  const startCall = useCall((s) => s.startCall)
   const reconnectAccount = useUi((s) => s.reconnectAccount)
   const setForwardMessages = useUi((s) => s.setForwardMessages)
   const loadMedia = useUi((s) => s.loadMedia)
@@ -566,6 +570,16 @@ export function ChatView() {
                 </div>
               </div>
             </button>
+            {!isGroup && chat.type !== 'newsletter' && callsSupported() && (
+              <>
+                <IconBtn title="语音通话" onClick={() => { if (activeAccountId) void startCall(activeAccountId, chat.jid, false) }}>
+                  <Phone size={19} />
+                </IconBtn>
+                <IconBtn title="视频通话" onClick={() => { if (activeAccountId) void startCall(activeAccountId, chat.jid, true) }}>
+                  <Video size={19} />
+                </IconBtn>
+              </>
+            )}
             <IconBtn title="搜索" onClick={() => setSearchOpen(true)}>
               <Search size={20} />
             </IconBtn>

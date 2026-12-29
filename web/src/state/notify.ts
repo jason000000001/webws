@@ -148,6 +148,56 @@ export function playBeep() {
   playWebAudioBeep()
 }
 
+let ringTimer: any = null
+let ringOsc: OscillatorNode[] = []
+
+/** One ring of a call ringtone: a two-tone chime for an incoming call, a soft tone for an outgoing one. */
+function playRingTone(incoming: boolean) {
+  try {
+    const ctx = getAudioContext()
+    if (!ctx) return
+    if (ctx.state === 'suspended') void ctx.resume().catch(() => {})
+    const now = ctx.currentTime
+    const gain = ctx.createGain()
+    gain.connect(ctx.destination)
+    const tones = incoming ? [[880, 0], [1320, 0.18]] : [[440, 0]]
+    for (const [freq, delay] of tones) {
+      const osc = ctx.createOscillator()
+      osc.type = incoming ? 'sine' : 'triangle'
+      osc.frequency.setValueAtTime(freq, now + delay)
+      gain.gain.setValueAtTime(0.0001, now + delay)
+      gain.gain.exponentialRampToValueAtTime(incoming ? 0.12 : 0.05, now + delay + 0.02)
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + delay + (incoming ? 0.5 : 0.9))
+      osc.connect(gain)
+      osc.start(now + delay)
+      osc.stop(now + delay + 1)
+      ringOsc.push(osc)
+    }
+  } catch {
+    // ignore
+  }
+}
+
+/** Rings until `stopRingtone()`: every two seconds while a call rings or is being placed. */
+export function startRingtone(kind: 'incoming' | 'outgoing') {
+  stopRingtone()
+  playRingTone(kind === 'incoming')
+  ringTimer = setInterval(() => playRingTone(kind === 'incoming'), 2000)
+}
+
+export function stopRingtone() {
+  if (ringTimer) clearInterval(ringTimer)
+  ringTimer = null
+  for (const osc of ringOsc) {
+    try {
+      osc.stop()
+    } catch {
+      // ignore
+    }
+  }
+  ringOsc = []
+}
+
 export interface NotificationSupport {
   /** Whether the browser Notification API is available (secure context). */
   supported: boolean

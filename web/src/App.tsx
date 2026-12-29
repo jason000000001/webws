@@ -29,6 +29,8 @@ import { ReadListModal } from './ui/modals/ReadListModal'
 import { AvatarViewer } from './ui/modals/AvatarViewer'
 import { GuidedTour } from './ui/GuidedTour'
 import { IncomingCallBanner } from './ui/IncomingCallBanner'
+import { CallOverlay } from './ui/calls/CallOverlay'
+import { initCalls } from './state/calls'
 import { Spinner, Toasts, cn } from './ui/common'
 
 export function App() {
@@ -76,6 +78,7 @@ export function App() {
   useEffect(() => {
     if (authState !== 'authed') return
     startSessionSocket()
+    initCalls()
     return () => stopSessionSocket()
   }, [authState])
 
@@ -256,6 +259,7 @@ function Workspace() {
 
       <GuidedTour />
       <IncomingCallBanner />
+      <CallOverlay />
 
       <ForwardModal />
       <MediaViewer />
