@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { Moon, Sun, Volume2, Bell, Trash2, Info, LogOut } from 'lucide-react'
+import { Moon, Sun, Volume2, Bell, Trash2, Info, LogOut, Copy } from 'lucide-react'
 import { useUi } from '../../state/store'
 import { getCachedAuthUser, logoutBackend } from '../../state/backend'
 import {
@@ -8,8 +8,21 @@ import {
   requestNotificationPermission,
   showDesktopNotification,
 } from '../../state/notify'
-import { Modal, Toggle, cn } from '../common'
+import { Modal, Toggle, cn, copyText } from '../common'
 import { resetTourDone, startTour } from '../../state/tour'
+import { clearHangs, getHangDiagnostics, getHangRecords, type HangRecord } from '../../state/hangWatch'
+
+const pad2 = (n: number) => String(n).padStart(2, '0')
+
+/** One line per record: when, how long the page was blocked and which script dominated. */
+function describeHang(h: HangRecord): string {
+  const d = new Date(h.at)
+  const time = Number.isNaN(d.getTime()) ? h.at : `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
+  if (h.kind === 'killed') return `${time} · 页面被强制关闭前的最后操作已记录`
+  const top = (h.scripts || []).slice().sort((a, b) => b.ms - a.ms)[0]
+  const where = top ? `${top.fn || '(匿名)'} @ ${top.url || '(内联)'}:${top.pos}` : ''
+  return `${time} · 卡顿 ${(h.ms / 1000).toFixed(1)} 秒${where ? ` · ${where}` : ''}`
+}
 
 export function SettingsModal() {
   const theme = useUi((s) => s.theme)
@@ -23,6 +36,16 @@ export function SettingsModal() {
   const toast = useUi((s) => s.toast)
 
   const [notifyInfo, setNotifyInfo] = useState(() => getNotificationSupport())
+  const [hangs, setHangs] = useState<HangRecord[]>(() => getHangRecords())
+
+  const copyDiagnostic = async () => {
+    try {
+      await copyText(getHangDiagnostics())
+      toast('诊断信息已复制', 'success')
+    } catch {
+      toast('复制失败，请重试', 'error')
+    }
+  }
 
   useEffect(() => {
     const refresh = () => setNotifyInfo(getNotificationSupport())
@@ -217,6 +240,52 @@ export function SettingsModal() {
               >
                 <Trash2 size={14} /> 清除
               </button>
+            </div>
+          </div>
+        </section>
+
+        {/* Hang diagnostics */}
+        <section>
+          <h3 className="mb-3 text-[13px] font-medium tracking-wide text-[var(--text-secondary)]">卡顿诊断</h3>
+          <div className="space-y-2">
+            <div className="rounded-xl bg-[var(--bg-panel)] px-4 py-3">
+              <div className="text-sm">页面长时间无响应记录</div>
+              <div className="text-[12px] text-[var(--text-secondary)]">
+                页面卡住 1 秒以上时，自动记下当时正在执行的代码和操作（只保存在本机，不会上传）
+              </div>
+              {hangs.length > 0 && (
+                <ul className="mt-2 space-y-1 font-mono text-[11.5px] text-[var(--text-secondary)]">
+                  {hangs
+                    .slice(-3)
+                    .reverse()
+                    .map((h, i) => (
+                      <li key={`${h.at}-${i}`} className="truncate" title={describeHang(h)}>
+                        {describeHang(h)}
+                      </li>
+                    ))}
+                </ul>
+              )}
+              <div className="mt-2 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => void copyDiagnostic()}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-strong)] px-3 py-1.5 text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Copy size={14} /> 复制诊断信息
+                </button>
+                {hangs.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearHangs()
+                      setHangs([])
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-strong)] px-3 py-1.5 text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <Trash2 size={14} /> 清空记录
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </section>

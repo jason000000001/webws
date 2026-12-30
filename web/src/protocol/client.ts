@@ -7,6 +7,7 @@ import pino from 'pino'
 import { loadBaileys, type BaileysModule } from './loader'
 import { createBrowserAuthState, type BrowserAuthState } from './authState'
 import { accountUidFromMe, contactIdFromJid, reportActiveFan, reportPassiveFan } from '../state/backend'
+import { markHang } from '../state/hangWatch'
 import { chatTypeOf, contactDisplayName, type AppDatabase } from './db'
 import { getGroupSendRestriction } from './groupPermissions'
 import {
@@ -201,6 +202,9 @@ export class WaClient {
   }
 
   private setSnapshot(patch: Partial<ConnectionSnapshot>) {
+    if (patch.status && patch.status !== this.snapshot.status) {
+      markHang(`${this.accountId.slice(-6)} ${patch.status}${patch.closeInfo?.reason ? ` (${patch.closeInfo.reason})` : ''}`)
+    }
     this.snapshot = { ...this.snapshot, ...patch }
     this.events.emit('state', this.getSnapshot())
   }
@@ -819,6 +823,7 @@ export class WaClient {
     sock.ev.on('messages.upsert', async (data: any) => {
       if (!isCurrent()) return
       try {
+        if ((data.messages || []).length >= 30) markHang(`${this.accountId.slice(-6)} upsert ${data.type || 'notify'} n=${data.messages.length}`)
         for (const msg of data.messages || []) {
           try {
             const k = msg?.key || {}
@@ -2357,6 +2362,7 @@ export class WaClient {
   private async onHistorySet(data: any) {
     const { chats = [], contacts = [], messages = [], progress, isLatest } = data || {}
     this.touchHistorySync(typeof progress === 'number' ? progress : null)
+    markHang(`${this.accountId.slice(-6)} history chats=${chats.length} contacts=${contacts.length} msgs=${messages.length}`)
 
     for (const c of contacts) {
       try {

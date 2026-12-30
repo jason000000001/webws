@@ -10,6 +10,7 @@ import { db, type DbEvent } from '../protocol/db'
 import { wa, type WaClient } from '../protocol/client'
 import { previewText } from '../protocol/normalize'
 import { initTabLock, type TabRole } from './tabLock'
+import { startHangWatch } from './hangWatch'
 import { accountUidFromMe, contactIdFromJid, reportActiveFan } from './backend'
 import {
   getNotificationSupport,
@@ -971,6 +972,8 @@ export const useUi = create<UiState>((set, get) => ({
     })
     set({ booted: true, tabRole: role })
     if (role === 'follower') return
+    // Only the tab that owns the sockets records hang diagnostics (localStorage is shared).
+    startHangWatch()
     // Unlock audio playback on the first user gesture so notification sounds
     // triggered later by websocket events are allowed by autoplay policies.
     const unlockOnce = () => unlockAudio()

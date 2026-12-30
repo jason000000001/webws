@@ -10,6 +10,7 @@ import { jidNormalize, jidUser } from './normalize'
 import { parseAppSession, buildCredsFromAppSession } from './appSession'
 import { loadBaileys } from './loader'
 import { deleteBackendDevice, fetchBackendDevices, saveBackendDevice, type BackendDeviceRecord } from '../state/backend'
+import { markHang } from '../state/hangWatch'
 import type { ConnectionCloseInfo, ConnectionSnapshot, MeInfo, MessageDTO } from './types'
 
 export interface ImportAccountResult {
@@ -173,9 +174,11 @@ class AccountManager {
       // ignore
     }
     await this.loadRegistry()
+    markHang(`init records=${this.records.size}`)
     // Fold duplicate records (same login imported more than once) before
     // anything connects, so copies of one account never race for its session.
     await this.dedupeRecords()
+    markHang(`deduped records=${this.records.size}`)
     this.scheduleEmit()
     // Auto-connect every stored account that still has a session
     for (const r of [...this.records.values()]) {
@@ -849,6 +852,7 @@ class AccountManager {
         this.restoredDevices = true
         return
       }
+      markHang(`restore devices=${list.length} local=${this.records.size}`)
       for (const dev of list) {
         try {
           if (dev.LoggedOut) continue
@@ -910,11 +914,13 @@ class AccountManager {
             messages: Array.isArray(dev.Messages) ? dev.Messages.map((m: any) => reviveRawBuffers(m)) : [],
             waSyncOnce: true,
           }
+          markHang(`import ${phone || jid || dev.DeviceKey}`)
           await this.importBackupAccount(JSON.stringify(payload))
         } catch (err) {
           console.warn('[accounts] restore backend device failed', dev.DeviceKey, err)
         }
       }
+      markHang('restore done')
       this.restoredDevices = true
     } catch (err) {
       console.warn('[accounts] restoreFromBackend failed', err)
@@ -992,6 +998,7 @@ class AccountManager {
 
   /** Load auth state of an existing account and connect (idempotent) */
   async connectAccount(accountId: string) {
+    markHang(`connect ${accountId.slice(-6)}`)
     const client = this.ensureClient(accountId)
     await client.init()
     this.scheduleEmit()
