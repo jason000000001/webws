@@ -339,10 +339,11 @@ export class AppDatabase {
     return this.activeChat === jid
   }
 
+  /** Unread count shown on the account; channels (频道) and status are not counted. */
   totalUnread(): number {
     let n = 0
     for (const c of this.chats.values()) {
-      if (c.type !== 'status') n += c.unread || 0
+      if (c.type !== 'status' && c.type !== 'newsletter') n += c.unread || 0
     }
     return n
   }

@@ -407,6 +407,8 @@ export const useUi = create<UiState>((set, get) => ({
       const s = get()
       switch (ev.type) {
         case 'chat': {
+          // Channels (频道) are kept in the database but never shown.
+          if (ev.chat.type === 'newsletter') break
           set({ chats: upsertBy(s.chats, ev.chat, (c) => c.jid) })
           break
         }
@@ -648,7 +650,8 @@ export const useUi = create<UiState>((set, get) => ({
 
   // ------------------------------------------------------------------ chat data
   refreshChats: async () => {
-    const chats = [...db.allChats()]
+    // Channels (频道) are not listed: their posts are not conversations.
+    const chats = db.allChats().filter((c) => c.type !== 'newsletter')
     const contacts = db.allContacts()
     const groups: Record<string, GroupDTO> = {}
     for (const g of db.allGroups()) groups[g.jid] = g
@@ -981,6 +984,8 @@ export const useUi = create<UiState>((set, get) => ({
       const chat = client?.db.getChat(message.chatJid)
       // Muted chats stay silent (unread badge still counts normally).
       if (chat?.mutedUntil && chat.mutedUntil > Date.now()) return
+      // Channel posts are not shown anywhere, so they do not ring or pop up either.
+      if (chat?.type === 'newsletter' || message.chatJid.endsWith('@newsletter')) return
       if (s.soundEnabled) playBeep()
       if (!s.notifyEnabled) return
       const viewingChat =
