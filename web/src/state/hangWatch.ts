@@ -117,7 +117,8 @@ function onTick() {
   const now = performance.now()
   const gap = now - lastTick
   lastTick = now
-  if (gap >= HANG_MS) {
+  // Hidden pages get their timers throttled to once a minute; that is not a hang.
+  if (gap >= HANG_MS && !document.hidden) {
     const list = getHangs()
     const last = list[list.length - 1]
     // A long frame reported for this very block already carries the script
