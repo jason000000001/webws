@@ -109,6 +109,12 @@ export class IdbDatabase {
     return reqToPromise(tx.objectStore(store).getAllKeys())
   }
 
+  async count(store: string): Promise<number> {
+    const db = await this.open()
+    const tx = db.transaction(store, 'readonly')
+    return reqToPromise(tx.objectStore(store).count())
+  }
+
   async clear(store: string): Promise<void> {
     const db = await this.open()
     const tx = db.transaction(store, 'readwrite')

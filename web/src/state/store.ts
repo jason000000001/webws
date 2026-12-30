@@ -286,7 +286,12 @@ export const useUi = create<UiState>((set, get) => ({
 
   // ------------------------------------------------------------------ accounts
   refreshAccounts: () => {
-    set({ accounts: accounts.listViews(), accountGroups: accounts.listAccountGroups() })
+    const list = accounts.listViews()
+    set({ accounts: list, accountGroups: accounts.listAccountGroups() })
+    // The open account vanished (e.g. a duplicate record folded into its keeper): back to the list.
+    const s = get()
+    if (s.activeAccountId && s.view === 'chats' && !list.some((a) => a.id === s.activeAccountId)) get().backToAccounts()
+    if (s.selectedAccountId && !list.some((a) => a.id === s.selectedAccountId)) set({ selectedAccountId: null })
   },
 
   createAccountGroup: async (name) => {

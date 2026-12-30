@@ -5,7 +5,7 @@
 import { Buffer } from 'buffer'
 import { WaClient, setActiveClient } from './client'
 import { dropAccountDb, getAccountDb, setActiveAppDb } from './db'
-import { forgetAccountIdb, getAccountIdb, getRegistryIdb } from './idb'
+import { STORES, forgetAccountIdb, getAccountIdb, getRegistryIdb } from './idb'
 import { jidNormalize, jidUser } from './normalize'
 import { parseAppSession, buildCredsFromAppSession } from './appSession'
 import { loadBaileys } from './loader'
@@ -102,6 +102,50 @@ function reviveRawBuffers<T = any>(value: T): T {
   return value
 }
 
+/** digits-only phone of a record ('' when unknown) */
+function phoneDigitsOf(rec: Pick<AccountRecord, 'phone'>): string {
+  return String(rec.phone || '').replace(/\D/g, '')
+}
+
+/** True when two records describe the same WhatsApp account (same phone / jid / lid). */
+function sameAccountRecord(a: AccountRecord, b: AccountRecord): boolean {
+  const pa = phoneDigitsOf(a)
+  const pb = phoneDigitsOf(b)
+  if (pa && pb) return pa === pb
+  const ja = jidNormalize(a.jid || '')
+  const jb = jidNormalize(b.jid || '')
+  if (ja && jb) return ja === jb
+  const la = jidNormalize(a.lid || '')
+  const lb = jidNormalize(b.lid || '')
+  if (la && lb) return la === lb
+  return false
+}
+
+/**
+ * Stable identity of the linked device inside a creds object (its noise and
+ * identity public keys). Copies of one login share it; a second device linked
+ * to the same phone (e.g. an extra QR pairing) has a different one.
+ */
+function deviceIdentityOf(creds: any): string {
+  if (!creds) return ''
+  // key bytes are stored as arrays or as JSON Buffers ({type:'Buffer', data: number[] | base64})
+  const pub = (key: any): string => {
+    const v = key?.public ?? key
+    if (Array.isArray(v)) return v.join(',')
+    if (v && typeof v === 'object' && v.data !== undefined) return pub(v.data)
+    return typeof v === 'string' ? v : ''
+  }
+  const noise = pub(creds.noiseKey)
+  const identity = pub(creds.signedIdentityKey)
+  return noise || identity ? `${noise}|${identity}` : ''
+}
+
+/** Newest-first ordering of duplicate records: live over logged out, then most recently connected. */
+function byRecencyDesc(a: AccountRecord, b: AccountRecord): number {
+  if (!!a.loggedOut !== !!b.loggedOut) return a.loggedOut ? 1 : -1
+  return (b.lastConnectedAt || 0) - (a.lastConnectedAt || 0)
+}
+
 class AccountManager {
   private records = new Map<string, AccountRecord>()
   private accountGroups: AccountGroup[] = []
@@ -117,6 +161,7 @@ class AccountManager {
   private restoringDevices = false
   private restoredDevices = false
   private lastRestoreAttemptAt = 0
+  private registryLoading: Promise<void> | null = null
 
   async init() {
     if (this.initialized) return
@@ -127,25 +172,10 @@ class AccountManager {
     } catch {
       // ignore
     }
-    try {
-      const reg = getRegistryIdb()
-      const list = await reg.getAll<AccountRecord>('accounts')
-      for (const r of list) {
-        if (r?.id) {
-          // older versions stored `+phone` as a placeholder name — treat as unnamed
-          if (r.name && r.phone && r.name === `+${r.phone}`) r.name = undefined
-          this.records.set(r.id, r)
-        }
-      }
-      const storedGroups = await reg.get<AccountGroup[]>('kv', 'accountGroups')
-      if (Array.isArray(storedGroups)) {
-        this.accountGroups = storedGroups
-          .filter((g) => g && typeof g.id === 'string' && typeof g.name === 'string' && g.name.trim())
-          .map((g) => ({ id: g.id, name: g.name.trim().slice(0, 40), collapsed: !!g.collapsed, createdAt: Number(g.createdAt) || Date.now() }))
-      }
-    } catch (err) {
-      console.error('[accounts] failed to load registry', err)
-    }
+    await this.loadRegistry()
+    // Fold duplicate records (same login imported more than once) before
+    // anything connects, so copies of one account never race for its session.
+    await this.dedupeRecords()
     this.scheduleEmit()
     // Auto-connect every stored account that still has a session
     for (const r of [...this.records.values()]) {
@@ -156,6 +186,218 @@ class AccountManager {
     // Pull WhatsApp device sessions saved on the backend for this system USERID
     // (e.g. after signing in on another browser) and restore them automatically.
     void this.restoreFromBackend().catch((err) => console.warn('[accounts] restoreFromBackend failed', err))
+  }
+
+  /**
+   * Load the account registry from IndexedDB exactly once. Everything that
+   * matches records by phone/jid/lid (backend restore, imports) must await
+   * this first: a restore that runs while the registry is still being read
+   * sees no local records and imports the backend device a second time.
+   */
+  private loadRegistry(): Promise<void> {
+    if (!this.registryLoading) {
+      this.registryLoading = (async () => {
+        try {
+          const reg = getRegistryIdb()
+          const list = await reg.getAll<AccountRecord>('accounts')
+          for (const r of list) {
+            if (!r?.id) continue
+            // older versions stored `+phone` as a placeholder name — treat as unnamed
+            if (r.name && r.phone && r.name === `+${r.phone}`) r.name = undefined
+            if (!this.records.has(r.id)) this.records.set(r.id, r)
+          }
+          const storedGroups = await reg.get<AccountGroup[]>('kv', 'accountGroups')
+          if (Array.isArray(storedGroups)) {
+            this.accountGroups = storedGroups
+              .filter((g) => g && typeof g.id === 'string' && typeof g.name === 'string' && g.name.trim())
+              .map((g) => ({ id: g.id, name: g.name.trim().slice(0, 40), collapsed: !!g.collapsed, createdAt: Number(g.createdAt) || Date.now() }))
+          }
+        } catch (err) {
+          console.error('[accounts] failed to load registry', err)
+        }
+      })()
+    }
+    return this.registryLoading
+  }
+
+  /**
+   * Collapse account records that are copies of the same WhatsApp login.
+   * Earlier versions could re-import a backend device while the registry was
+   * still loading, leaving several records (each with its own database) for
+   * one number — all of which then connected at once and fought over the
+   * session. Keeps the copy connected most recently (freshest credentials),
+   * folds the other copies' messages/chats/contacts into it and deletes
+   * them. Never touches the backend device entry or the WhatsApp session.
+   * Returns the ids that were removed.
+   */
+  async dedupeRecords(): Promise<string[]> {
+    await this.loadRegistry()
+    const removed: string[] = []
+    const all = [...this.records.values()]
+    const handled = new Set<string>()
+    for (const rec of all) {
+      if (handled.has(rec.id)) continue
+      const group = all.filter((r) => !handled.has(r.id) && (r.id === rec.id || sameAccountRecord(rec, r)))
+      for (const r of group) handled.add(r.id)
+      if (group.length < 2) continue
+      try {
+        removed.push(...(await this.collapseDuplicates(group)))
+      } catch (err) {
+        console.warn('[accounts] dedupe records failed', rec.phone || rec.jid || rec.id, err)
+      }
+    }
+    if (removed.length) this.scheduleEmit()
+    return removed
+  }
+
+  /** Merge the copies of one login in `group` into a single record; returns the ids removed. */
+  private async collapseDuplicates(group: AccountRecord[]): Promise<string[]> {
+    // Device identity + message count of every copy (unreadable copies have no identity).
+    const info = await Promise.all(
+      group.map(async (rec) => {
+        let device = ''
+        let messages = 0
+        try {
+          const idb = getAccountIdb(rec.id)
+          const raw = await idb.get<string>('auth', 'creds')
+          device = deviceIdentityOf(raw ? JSON.parse(raw) : null)
+          messages = await idb.count(STORES.messages)
+        } catch {
+          device = ''
+        }
+        return { rec, device, messages }
+      }),
+    )
+    const readable = info.filter((i) => i.device)
+    if (!readable.length) return []
+    // The reference copy carries the login's identity; copies of a different
+    // device linked to the same number (extra QR pairing) are left alone.
+    const reference = readable.slice().sort((a, b) => b.messages - a.messages || byRecencyDesc(a.rec, b.rec))[0]
+    const copies = info.filter((i) => i.device === reference.device)
+    if (copies.length < 2) return []
+    copies.sort((a, b) => a.rec.loggedOut !== b.rec.loggedOut ? (a.rec.loggedOut ? 1 : -1) : b.messages - a.messages || byRecencyDesc(a.rec, b.rec))
+    const keeper = copies[0]
+    // Credentials move forward with the copy that was connected last.
+    const freshest = copies.slice().sort((a, b) => byRecencyDesc(a.rec, b.rec))[0]
+    const removed: string[] = []
+    for (const dup of copies) {
+      if (dup.rec.id === keeper.rec.id) continue
+      try {
+        await this.foldRecordInto(keeper.rec.id, dup.rec.id, dup.rec.id === freshest.rec.id)
+        await this.deleteLocalRecord(dup.rec.id)
+        removed.push(dup.rec.id)
+      } catch (err) {
+        console.warn('[accounts] fold duplicate record failed', dup.rec.id, err)
+      }
+    }
+    if (!removed.length) return removed
+    const merged: AccountRecord = { ...keeper.rec }
+    for (const dup of copies) {
+      const r = dup.rec
+      if (r.id === keeper.rec.id) continue
+      merged.remark = merged.remark || r.remark
+      merged.customGroupId = merged.customGroupId || r.customGroupId
+      merged.avatar = merged.avatar ?? r.avatar ?? null
+      merged.phone = merged.phone || r.phone
+      merged.jid = merged.jid || r.jid
+      merged.lid = merged.lid || r.lid
+      if ((!merged.name || (merged.phone && merged.name === `+${merged.phone}`)) && r.name && !(r.phone && r.name === `+${r.phone}`)) merged.name = r.name
+      merged.lastConnectedAt = Math.max(merged.lastConnectedAt || 0, r.lastConnectedAt || 0) || undefined
+    }
+    await this.saveRecord(merged)
+    return removed
+  }
+
+  /**
+   * Copy what `fromId` holds into `toId` (messages/chats/contacts/groups the
+   * keeper lacks); with `takeAuth` the source's signal credentials replace
+   * the keeper's because that copy processed the latest traffic.
+   */
+  private async foldRecordInto(toId: string, fromId: string, takeAuth: boolean): Promise<void> {
+    const from = getAccountIdb(fromId)
+    const to = getAccountIdb(toId)
+    if (takeAuth) {
+      // freshest wins per key; entries only the keeper has (extra pre-keys,
+      // sessions) simply stay
+      const authKeys = await from.getAllKeys(STORES.auth)
+      const authVals = await from.getAll<string>(STORES.auth)
+      for (let i = 0; i < authKeys.length; i++) if (authKeys[i]) await to.put(STORES.auth, authVals[i], authKeys[i])
+    }
+    const keySet = async (store: string) => new Set((await to.getAllKeys(store)).map(String))
+    for (const store of [STORES.contacts, STORES.groups]) {
+      const have = await keySet(store)
+      const missing = (await from.getAll<any>(store)).filter((row) => row && !have.has(String(row.jid)))
+      if (missing.length) await to.bulkPut(store, missing)
+    }
+    const chatKeys = await keySet(STORES.chats)
+    const chatRows = await from.getAll<any>(STORES.chats)
+    const chatsToAdd: any[] = []
+    for (const row of chatRows) {
+      if (!row?.jid || chatKeys.has(String(row.jid))) continue
+      chatsToAdd.push(row)
+      chatKeys.add(String(row.jid))
+    }
+    if (chatsToAdd.length) await to.bulkPut(STORES.chats, chatsToAdd)
+    // A copy that stayed connected longer knows the newer state of a chat.
+    const ownChats = new Map((await to.getAll<any>(STORES.chats)).map((c) => [String(c.jid), c]))
+    const newerChats = chatRows.filter((row) => {
+      const own = ownChats.get(String(row?.jid))
+      return own && row && (Number(row.lastMsgAt) || 0) > (Number(own.lastMsgAt) || 0)
+    })
+    for (const row of newerChats) if (ownChats.get(String(row.jid))?.customGroupId) row.customGroupId = ownChats.get(String(row.jid)).customGroupId
+    if (newerChats.length) await to.bulkPut(STORES.chats, newerChats)
+    const haveMsgs = await keySet(STORES.messages)
+    let pending: Promise<void> = Promise.resolve()
+    let batch: any[] = []
+    await from.scan<any>(STORES.messages, (m) => {
+      if (!m?.id || haveMsgs.has(String(m.id))) return
+      haveMsgs.add(String(m.id))
+      batch.push(m)
+      if (batch.length >= 500) {
+        const chunk = batch
+        batch = []
+        pending = pending.then(() => to.bulkPut(STORES.messages, chunk))
+      }
+    })
+    if (batch.length) pending = pending.then(() => to.bulkPut(STORES.messages, batch))
+    await pending
+    if (!(await to.get(STORES.kv, 'me'))) {
+      const me = await from.get(STORES.kv, 'me')
+      if (me) await to.put(STORES.kv, me, 'me')
+    }
+  }
+
+  /** Drop a record and its local database without logging out or touching the backend device. */
+  private async deleteLocalRecord(accountId: string): Promise<void> {
+    const c = this.clients.get(accountId)
+    if (c) {
+      try {
+        c.dispose()
+      } catch {
+        // ignore
+      }
+      this.clients.delete(accountId)
+      this.snapshots.delete(accountId)
+    }
+    const timer = this.deviceSyncTimers.get(accountId)
+    if (timer) {
+      clearTimeout(timer)
+      this.deviceSyncTimers.delete(accountId)
+    }
+    this.lastDeviceFingerprints.delete(accountId)
+    this.records.delete(accountId)
+    try {
+      await getRegistryIdb().delete('accounts', accountId)
+    } catch {
+      // ignore
+    }
+    dropAccountDb(accountId)
+    try {
+      await getAccountIdb(accountId).destroy()
+    } catch {
+      // ignore
+    }
+    forgetAccountIdb(accountId)
   }
 
   /** Subscribe to account list/status changes */
@@ -593,6 +835,10 @@ class AccountManager {
    * system USERID and import any account that is not yet present locally.
    */
   async restoreFromBackend(force = false): Promise<void> {
+    // The registry must be in memory before backend devices are matched against
+    // local records; the guards run after the await so concurrent callers
+    // (login, tab focus, boot) cannot both pass them and import twice.
+    await this.loadRegistry()
     if (this.restoringDevices || (this.restoredDevices && !force)) return
     if (force && this.restoredDevices && Date.now() - this.lastRestoreAttemptAt < 30000) return
     this.lastRestoreAttemptAt = Date.now()
@@ -1243,6 +1489,8 @@ class AccountManager {
    * ignored). Returns per-account results plus per-line parse errors.
    */
   async importAccountsText(rawText: string): Promise<ImportAccountsOutcome> {
+    // match against the loaded registry, never against a half-read one
+    await this.loadRegistry()
     const text = String(rawText ?? '')
       .replace(/^\uFEFF/, '')
       .trim()
