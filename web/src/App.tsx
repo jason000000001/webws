@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { Profiler, useEffect, useMemo, useState } from 'react'
 import { Lock, MessageSquare, MonitorSmartphone, RefreshCw } from 'lucide-react'
 import { useUi } from './state/store'
 import { clearAuthStorage, verifyStoredSession } from './state/backend'
 import { startSessionSocket, stopSessionSocket } from './state/sessionSocket'
+import { recordRender } from './state/hangWatch'
 import { LoginPage } from './ui/LoginPage'
 import { takeOverTab } from './state/tabLock'
 import { wa } from './protocol/client'
@@ -214,7 +215,9 @@ function Workspace() {
 
   return (
     <div className="relative flex h-full w-full overflow-hidden bg-[var(--bg-app)]">
-      <AccountRail />
+      <Section id="rail">
+        <AccountRail />
+      </Section>
 
       {/* list column: chats list or accounts list */}
       <div
@@ -223,46 +226,61 @@ function Workspace() {
           showChatOnMobile ? 'hidden md:flex' : 'flex w-full md:w-[380px] lg:w-[400px]',
         )}
       >
-        {inChats ? <ChatListColumn /> : <AccountsListColumn />}
+        <Section id="list">{inChats ? <ChatListColumn /> : <AccountsListColumn />}</Section>
       </div>
 
       {/* main area */}
       <main className={cn('relative min-h-0 min-w-0 flex-1', showChatOnMobile ? 'flex' : 'hidden md:flex')}>
-        {inChats ? (
-          activeChatJid ? (
-            <ChatView />
+        <Section id="main">
+          {inChats ? (
+            activeChatJid ? (
+              <ChatView />
+            ) : (
+              <EmptyChatPlaceholder />
+            )
           ) : (
-            <EmptyChatPlaceholder />
-          )
-        ) : (
-          <AccountsMain />
-        )}
+            <AccountsMain />
+          )}
+        </Section>
       </main>
 
-      <InfoPanel />
+      <Section id="info">
+        <InfoPanel />
+      </Section>
 
-      {modal?.type === 'newChat' && <NewChatModal />}
-      {modal?.type === 'newGroup' && <NewGroupModal />}
-      {modal?.type === 'joinGroup' && <JoinGroupModal />}
-      {modal?.type === 'settings' && <SettingsModal />}
-      {modal?.type === 'statusComposer' && <StatusComposer initialFile={modal.file} />}
-      {modal?.type === 'addAccount' && <AddAccountModal accountId={modal.accountId} />}
-      {modal?.type === 'importAccount' && <ImportAccountModal />}
-      {modal?.type === 'profileEdit' && <ProfileEditModal accountId={modal.accountId} />}
-      {modal?.type === 'batchContacts' && <BatchContactsModal />}
-      {modal?.type === 'broadcast' && <BroadcastModal />}
-      {modal?.type === 'stats' && <StatsModal />}
-      {modal?.type === 'readList' && <ReadListModal chatJid={modal.chatJid} msgId={modal.msgId} />}
+      <Section id="overlays">
+        {modal?.type === 'newChat' && <NewChatModal />}
+        {modal?.type === 'newGroup' && <NewGroupModal />}
+        {modal?.type === 'joinGroup' && <JoinGroupModal />}
+        {modal?.type === 'settings' && <SettingsModal />}
+        {modal?.type === 'statusComposer' && <StatusComposer initialFile={modal.file} />}
+        {modal?.type === 'addAccount' && <AddAccountModal accountId={modal.accountId} />}
+        {modal?.type === 'importAccount' && <ImportAccountModal />}
+        {modal?.type === 'profileEdit' && <ProfileEditModal accountId={modal.accountId} />}
+        {modal?.type === 'batchContacts' && <BatchContactsModal />}
+        {modal?.type === 'broadcast' && <BroadcastModal />}
+        {modal?.type === 'stats' && <StatsModal />}
+        {modal?.type === 'readList' && <ReadListModal chatJid={modal.chatJid} msgId={modal.msgId} />}
 
-      <GuidedTour />
-      <IncomingCallBanner />
+        <GuidedTour />
+        <IncomingCallBanner />
 
-      <ForwardModal />
-      <MediaViewer />
-      <AvatarViewer />
-      <StatusViewer />
-      <Toasts />
+        <ForwardModal />
+        <MediaViewer />
+        <AvatarViewer />
+        <StatusViewer />
+        <Toasts />
+      </Section>
     </div>
+  )
+}
+
+/** React Profiler wrapper so a slow commit can be attributed to a screen section (hang diagnostics). */
+function Section({ id, children }: { id: string; children: React.ReactNode }) {
+  return (
+    <Profiler id={id} onRender={(id: string, phase, actual, base) => recordRender(id, phase, actual, base)}>
+      {children}
+    </Profiler>
   )
 }
 

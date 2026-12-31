@@ -14,23 +14,41 @@ const EXIT_KEY = 'webws:cleanExit'
 const HANG_MS = 1000
 /** Long animation frame (ms) worth attributing to a script. */
 const SCRIPT_MS = 500
+/** React commit (ms) worth remembering per section. */
+const RENDER_MS = 300
 const MAX_HANGS = 12
 const MAX_CRUMBS = 40
+const MAX_SLOW_RENDERS = 12
 
 export interface HangScript {
   url: string
   fn: string
+  /** Browser-side description of what invoked the script, e.g. `BUTTON#id.addEventListener:click`. */
+  invoker: string
   pos: number
   ms: number
   layout: number
+}
+
+export interface SlowRender {
+  id: string
+  phase: string
+  /** Epoch ms right after the commit. */
+  at: number
+  actual: number
+  base: number
 }
 
 export interface HangRecord {
   /** `block`: timer gap; `script`: attributed long frame; `killed`: previous session never reached a clean exit. */
   kind: 'block' | 'script' | 'killed'
   at: string
+  /** Epoch ms when the block started (for joining with render records). */
+  startAt?: number
   ms: number
   scripts?: HangScript[]
+  /** React sections whose commit overlapped the block. */
+  renders?: SlowRender[]
   tail?: string[]
   idbWrites?: number
 }
@@ -40,6 +58,7 @@ let crumbs: string[] = []
 let lastTick = 0
 let idbWrites = 0
 let lastScriptEnd = 0
+let slowRenders: SlowRender[] = []
 
 function readJSON<T>(key: string): T | null {
   try {
@@ -86,6 +105,17 @@ export function markHang(label: string) {
   flushCrumbs()
 }
 
+/** React `<Profiler>` callback: remember commits of a section that took long. */
+export function recordRender(id: string, phase: string, actualDuration: number, baseDuration: number) {
+  if (!started || actualDuration < RENDER_MS) return
+  slowRenders.push({ id, phase, at: Date.now(), actual: Math.round(actualDuration), base: Math.round(baseDuration) })
+  if (slowRenders.length > MAX_SLOW_RENDERS) slowRenders.shift()
+}
+
+function rendersBetween(startAt: number, endAt: number): SlowRender[] {
+  return slowRenders.filter((r) => r.at >= startAt - 1500 && r.at <= endAt + 1500)
+}
+
 export function getHangRecords(): HangRecord[] {
   return getHangs()
 }
@@ -129,7 +159,8 @@ function onTick() {
       last.idbWrites = idbWrites
       saveHangs(list)
     } else {
-      list.push({ kind: 'block', at: new Date(Date.now() - gap).toISOString(), ms: Math.round(gap), tail: crumbs.slice(-MAX_CRUMBS), idbWrites: idbWrites })
+      const startAt = Date.now() - gap
+      list.push({ kind: 'block', at: new Date(startAt).toISOString(), startAt, ms: Math.round(gap), renders: rendersBetween(startAt, Date.now()), tail: crumbs.slice(-MAX_CRUMBS), idbWrites: idbWrites })
       saveHangs(list)
     }
   }
@@ -144,22 +175,23 @@ function watchLongFrames() {
       for (const e of list.getEntries() || []) {
         if (!e || e.duration < SCRIPT_MS) continue
         const scripts: HangScript[] = (e.scripts || [])
-          .slice(0, 5)
+          .slice(0, 6)
           .map((s: any) => ({
             url: shortUrl(s.sourceURL),
-            fn: s.sourceFunctionName || s.invoker || '',
+            fn: s.sourceFunctionName || '',
+            invoker: String(s.invoker || '').slice(0, 80),
             pos: s.sourceCharPosition,
             ms: Math.round(s.duration || 0),
             layout: Math.round(s.forcedStyleAndLayoutDuration || 0),
           }))
         lastScriptEnd = performance.now()
+        const startAt = Date.now() - e.duration
         const list = getHangs()
-        const startedAt = Date.now() - e.duration
         const last = list[list.length - 1]
-        const rec: HangRecord = { kind: 'script', at: new Date(startedAt).toISOString(), ms: Math.round(e.duration), scripts, tail: crumbs.slice(-MAX_CRUMBS), idbWrites: idbWrites }
+        const rec: HangRecord = { kind: 'script', at: new Date(startAt).toISOString(), startAt, ms: Math.round(e.duration), scripts, renders: rendersBetween(startAt, Date.now()), tail: crumbs.slice(-MAX_CRUMBS), idbWrites: idbWrites }
         // The timer gap for the same block may have been noted first; the
         // attributed record replaces it.
-        if (last && last.kind === 'block' && Math.abs(Date.parse(last.at) - startedAt) < 1500) list[list.length - 1] = rec
+        if (last && last.kind === 'block' && Math.abs((last.startAt || 0) - startAt) < 1500) list[list.length - 1] = rec
         else list.push(rec)
         saveHangs(list)
       }
@@ -167,6 +199,50 @@ function watchLongFrames() {
     observer.observe({ entryTypes: ['long-animation-frame'] })
   } catch {
     // unsupported browser
+  }
+}
+
+const EVENT_TYPES = ['click', 'keydown', 'focusin', 'focusout', 'pointerdown', 'input', 'change', 'touchstart', 'contextmenu', 'dblclick']
+
+/** React handler props attached to a DOM node (React stores them as `__reactProps$…`). */
+function reactHandlers(el: Element): string {
+  const key = Object.keys(el).find((k) => k.startsWith('__reactProps'))
+  if (!key) return ''
+  const props = (el as any)[key]
+  if (!props) return ''
+  return Object.keys(props)
+    .filter((k) => /^on[A-Z]/.test(k) && typeof props[k] === 'function')
+    .slice(0, 4)
+    .join(',')
+}
+
+function describeTarget(t: EventTarget | null): string {
+  if (t === window) return 'window'
+  if (t === document) return 'document'
+  if (!(t instanceof Element)) return String(t)
+  const cls = typeof t.className === 'string' ? t.className.split(/\s+/).filter(Boolean).slice(0, 2).join('.') : ''
+  let s = t.tagName.toLowerCase() + (t.id ? `#${t.id}` : '') + (cls ? `.${cls}` : '')
+  const own = reactHandlers(t)
+  if (own) return `${s} [${own}]`
+  for (let p = t.parentElement, i = 0; p && i < 4; p = p.parentElement, i++) {
+    const h = reactHandlers(p)
+    if (h) return `${s} ^${p.tagName.toLowerCase()} [${h}]`
+  }
+  return s
+}
+
+/** Record the user interaction that precedes a block: event type, element and its React handlers. */
+function watchEvents() {
+  for (const type of EVENT_TYPES) {
+    window.addEventListener(
+      type,
+      (ev) => {
+        if (!started) return
+        const extra = type === 'keydown' ? ` key=${(ev as KeyboardEvent).key.length === 1 ? 'char' : (ev as KeyboardEvent).key}` : ''
+        markHang(`evt ${type} ${describeTarget(ev.target)}${extra}`)
+      },
+      true,
+    )
   }
 }
 
@@ -211,6 +287,7 @@ export function startHangWatch() {
   lastTick = performance.now()
   countIdbWrites()
   watchLongFrames()
+  watchEvents()
   setInterval(onTick, 250)
   window.addEventListener('pagehide', () => {
     flushCrumbs()
