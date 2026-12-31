@@ -6,6 +6,7 @@ import { Buffer } from 'buffer'
 import { WaClient, setActiveClient } from './client'
 import { dropAccountDb, getAccountDb, setActiveAppDb } from './db'
 import { STORES, forgetAccountIdb, getAccountIdb, getRegistryIdb } from './idb'
+import { everyNth, yieldToMain } from './yield'
 import { jidNormalize, jidUser } from './normalize'
 import { parseAppSession, buildCredsFromAppSession } from './appSession'
 import { loadBaileys } from './loader'
@@ -801,11 +802,16 @@ class AccountManager {
       if (Array.isArray(dev.Messages) && dev.Messages.length) {
         try {
           const idb = getAccountIdb(accountId)
-          const existingAll = await idb.getAll<any>('messages')
-          const existingById = new Map<string, any>(existingAll.map((m: any) => [String(m?.id || ''), m]))
+          // Read only the records that may collide (one transaction) instead of
+          // the whole message store, and revive the raw payloads in slices so
+          // the event loop keeps handling input between them.
+          const keys = dev.Messages.filter((m: any) => m && m.id).map((m: any) => String(m.id))
+          const existingById = await idb.getMany<any>('messages', keys)
           const toIngest: any[] = []
-          for (const rawMsg of dev.Messages) {
+          for (let i = 0; i < dev.Messages.length; i++) {
+            const rawMsg = dev.Messages[i]
             if (!rawMsg || !rawMsg.id || !rawMsg.chatJid || !rawMsg.msgId) continue
+            if (everyNth(i, 100)) await yieldToMain()
             const revived = reviveRawBuffers(JSON.parse(JSON.stringify(rawMsg)))
             const cur = existingById.get(String(revived.id))
             if (!cur) {

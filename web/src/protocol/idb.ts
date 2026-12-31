@@ -115,6 +115,27 @@ export class IdbDatabase {
     return reqToPromise(tx.objectStore(store).count())
   }
 
+  /** Records for `keys` that exist (one read-only transaction), keyed by String(key). */
+  async getMany<T = any>(store: string, keys: IDBValidKey[]): Promise<Map<string, T>> {
+    const out = new Map<string, T>()
+    if (!keys.length) return out
+    const db = await this.open()
+    const tx = db.transaction(store, 'readonly')
+    const os = tx.objectStore(store)
+    await new Promise<void>((resolve, reject) => {
+      let pending = keys.length
+      for (const key of keys) {
+        const req = os.get(key)
+        req.onsuccess = () => {
+          if (req.result !== undefined) out.set(String(key), req.result as T)
+          if (--pending === 0) resolve()
+        }
+        req.onerror = () => reject(req.error || new Error('IndexedDB request failed'))
+      }
+    })
+    return out
+  }
+
   async clear(store: string): Promise<void> {
     const db = await this.open()
     const tx = db.transaction(store, 'readwrite')

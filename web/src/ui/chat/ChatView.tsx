@@ -33,6 +33,10 @@ import { Avatar, IconBtn, Spinner, cn, copyText, formatDayLabel, formatLastSeen,
 import { MessageBubble, SystemMessage } from './MessageBubble'
 import { Composer, emitComposerFiles } from './Composer'
 
+/** Messages rendered when a chat opens; older ones are appended in steps while scrolling up. */
+const MESSAGE_WINDOW = 60
+const MESSAGE_WINDOW_STEP = 100
+
 export function ChatView() {
   const chat = useActiveChat()
   const messages = useUi((s) => s.messages)
@@ -73,6 +77,56 @@ export function ChatView() {
   const prevChatRef = useRef<string | null>(null)
   const prevCountRef = useRef(0)
   const dragCounter = useRef(0)
+  // Only a window of a long chat is rendered at once: the newest messages by
+  // default, or a range around a jumped-to message; older/newer ones are
+  // added on demand. Rendering thousands of bubbles at once freezes the page.
+  const list = useMemo(() => messages.filter((m) => !m.deleted), [messages])
+  // `rangeFrom`/`rangeTo` are message ids bounding the window (null = oldest / newest)
+  const [rangeFrom, setRangeFrom] = useState<string | null>(null)
+  const [rangeTo, setRangeTo] = useState<string | null>(null)
+  const prevHeightRef = useRef(0)
+  const hiddenBeforeRef = useRef(0)
+  // scroll behaviour to apply once a ranged window has been reset to the newest messages
+  const scrollAfterResetRef = useRef<ScrollBehavior | null>(null)
+
+  const windowOf = useCallback(() => {
+    const len = list.length
+    const endIdx = rangeTo ? list.findIndex((m) => m.msgId === rangeTo) : len
+    const to = endIdx < 0 ? len : endIdx
+    let from = rangeFrom ? list.findIndex((m) => m.msgId === rangeFrom) : -1
+    if (from < 0) from = Math.max(0, to - MESSAGE_WINDOW)
+    return { from, to }
+  }, [list, rangeFrom, rangeTo])
+
+  const showOlder = useCallback(() => {
+    const { from } = windowOf()
+    if (from <= 0) return
+    const el = listRef.current
+    prevHeightRef.current = el ? el.scrollHeight : 0
+    setRangeFrom(list[Math.max(0, from - MESSAGE_WINDOW_STEP)].msgId)
+  }, [list, windowOf])
+
+  const showNewer = useCallback(() => {
+    const { to } = windowOf()
+    const next = Math.min(list.length, to + MESSAGE_WINDOW_STEP)
+    setRangeTo(next >= list.length ? null : list[next].msgId)
+  }, [list, windowOf])
+
+  useLayoutEffect(() => {
+    const el = listRef.current
+    const pending = scrollAfterResetRef.current
+    if (pending) {
+      scrollAfterResetRef.current = null
+      if (pending === 'smooth') bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+      else if (el) el.scrollTop = el.scrollHeight
+      return
+    }
+    // keep the viewport in place when older messages are prepended
+    const prev = prevHeightRef.current
+    if (!el || !prev) return
+    prevHeightRef.current = 0
+    el.scrollTop += el.scrollHeight - prev
+  }, [rangeFrom, rangeTo])
 
   if (!chat) return null
 
@@ -138,16 +192,26 @@ export function ChatView() {
   }, [chatSearch])
 
   // ---- scroll management ----
-  const scrollToBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
-    const el = listRef.current
-    if (!el) return
-    if (behavior === 'smooth') {
-      bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
-    } else {
-      el.scrollTop = el.scrollHeight
-    }
-    setHasNewBelow(false)
-  }, [])
+  const scrollToBottom = useCallback(
+    (behavior: ScrollBehavior = 'auto') => {
+      const el = listRef.current
+      if (!el) return
+      setHasNewBelow(false)
+      // the newest messages are meant: leave a range around an older message
+      if (rangeFrom !== null || rangeTo !== null) {
+        scrollAfterResetRef.current = behavior
+        setRangeFrom(null)
+        setRangeTo(null)
+        return
+      }
+      if (behavior === 'smooth') {
+        bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+      } else {
+        el.scrollTop = el.scrollHeight
+      }
+    },
+    [rangeFrom, rangeTo],
+  )
 
   useLayoutEffect(() => {
     if (!listRef.current) return
@@ -168,7 +232,9 @@ export function ChatView() {
       const last = live[live.length - 1]
       const added = count - prevCountRef.current
       prevCountRef.current = count
-      const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 180
+      // inside a range around an older message the list bottom is not the latest message
+      const ranged = rangeFrom !== null || rangeTo !== null
+      const nearBottom = !ranged && el.scrollHeight - el.scrollTop - el.clientHeight < 180
       if (nearBottom || last?.fromMe || added >= 20 || messagesLoading) {
         requestAnimationFrame(() => scrollToBottom('auto'))
       } else if (last && !last.fromMe) {
@@ -177,13 +243,26 @@ export function ChatView() {
     } else {
       prevCountRef.current = count
     }
-  }, [messages, messagesLoading, scrollToBottom])
+  }, [messages, messagesLoading, scrollToBottom, rangeFrom, rangeTo])
 
   useEffect(() => {
     if (!scrollToMsgId) return
     const el = listRef.current?.querySelector(`[data-msgid="${CSS.escape(scrollToMsgId)}"]`) as HTMLElement | null
-    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-  }, [scrollToMsgId, flashMsgId])
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      // consume the request so a later window change does not jump back to it
+      useUi.setState({ scrollToMsgId: null })
+      return
+    }
+    // The target is outside the rendered window: move the window around it
+    // and let this effect run again on the new range.
+    const idx = list.findIndex((m) => m.msgId === scrollToMsgId)
+    if (idx < 0) return
+    const from = Math.max(0, idx - 15)
+    const to = Math.min(list.length, idx + 45)
+    setRangeFrom(list[from].msgId)
+    setRangeTo(to >= list.length ? null : list[to].msgId)
+  }, [scrollToMsgId, flashMsgId, rangeFrom, rangeTo, list])
 
   const onScroll = () => {
     const el = listRef.current
@@ -191,6 +270,7 @@ export function ChatView() {
     const bottom = el.scrollHeight - el.scrollTop - el.clientHeight < 160
     setAtBottom(bottom)
     if (bottom) setHasNewBelow(false)
+    if (hiddenBeforeRef.current > 0 && el.scrollTop < 240) showOlder()
   }
 
   // close search / clear selection when switching chats
@@ -199,6 +279,8 @@ export function ChatView() {
     setChatSearch('')
     setSelectionMode(false)
     setSelectedIds(new Set())
+    setRangeFrom(null)
+    setRangeTo(null)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chat.jid])
 
@@ -270,18 +352,18 @@ export function ChatView() {
 
   const selectedMsgs = useMemo(() => messages.filter((m) => selectedIds.has(m.msgId)), [messages, selectedIds])
 
-  const toggleSelect = (m: MessageDTO) => {
+  const toggleSelect = useCallback((m: MessageDTO) => {
     setSelectedIds((prev) => {
       const next = new Set(prev)
       if (next.has(m.msgId)) next.delete(m.msgId)
       else next.add(m.msgId)
       return next
     })
-  }
-  const startSelect = (m: MessageDTO) => {
+  }, [])
+  const startSelect = useCallback((m: MessageDTO) => {
     setSelectionMode(true)
     setSelectedIds(new Set([m.msgId]))
-  }
+  }, [])
   const exitSelect = () => {
     setSelectionMode(false)
     setSelectedIds(new Set())
@@ -394,9 +476,13 @@ export function ChatView() {
   // ---- render list with date separators ----
   const rendered: React.ReactNode[] = []
   let lastTs = 0
-  const list = messages.filter((m) => !m.deleted)
-  for (let i = 0; i < list.length; i++) {
-    const m = list[i]
+  const { from, to } = windowOf()
+  const hiddenBefore = from
+  const hiddenAfter = list.length - to
+  hiddenBeforeRef.current = hiddenBefore
+  const shown = list.slice(from, to)
+  for (let i = 0; i < shown.length; i++) {
+    const m = shown[i]
     if (!lastTs || !sameDay(lastTs, m.ts)) {
       lastTs = m.ts
       rendered.push(
@@ -406,14 +492,17 @@ export function ChatView() {
       )
     }
     if (m.content.type === 'system' || m.content.type === 'call') {
-      rendered.push(<SystemMessage key={m.id} msg={m} isGroup={isGroup} />)
+      rendered.push(<SystemMessage key={m.id} msg={m} isGroup={isGroup} groupTick={groups} />)
     } else {
+      const pinnedNow = !!pinnedInfo && pinnedInfo.msgId === m.msgId
       rendered.push(
         <MessageBubble
           key={m.id}
           msg={m}
           chat={chat}
           isGroup={isGroup}
+          pinned={pinnedNow}
+          groupTick={groups}
           flash={flashMsgId === m.msgId}
           selectionMode={selectionMode}
           selected={selectedIds.has(m.msgId)}
@@ -692,6 +781,15 @@ export function ChatView() {
         ) : (
           <>
             <div className="mb-2 flex flex-col items-center gap-2">
+              {hiddenBefore > 0 && (
+                <button
+                  type="button"
+                  onClick={showOlder}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-bubble-sys)] px-3 py-1 text-[12px] text-[var(--text-secondary)] shadow-sm hover:bg-[var(--bg-hover)]"
+                >
+                  <ChevronUp size={13} /> 显示更早的 {hiddenBefore} 条消息
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void loadOlder()}
@@ -715,6 +813,17 @@ export function ChatView() {
               </div>
             )}
             {rendered}
+            {hiddenAfter > 0 && (
+              <div className="mt-2 flex justify-center">
+                <button
+                  type="button"
+                  onClick={showNewer}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-bubble-sys)] px-3 py-1 text-[12px] text-[var(--text-secondary)] shadow-sm hover:bg-[var(--bg-hover)]"
+                >
+                  <ChevronDown size={13} /> 显示之后的 {hiddenAfter} 条消息
+                </button>
+              </div>
+            )}
             <div className="mt-2 flex justify-center">
               <span className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-bubble-sys)]/80 px-2.5 py-0.5 text-[11px] text-[var(--text-muted)]">
                 <ShieldCheck size={11} /> 消息经过端到端加密

@@ -8,6 +8,7 @@ import { loadBaileys, type BaileysModule } from './loader'
 import { createBrowserAuthState, type BrowserAuthState } from './authState'
 import { accountUidFromMe, contactIdFromJid, reportActiveFan, reportPassiveFan } from '../state/backend'
 import { markHang } from '../state/hangWatch'
+import { everyNth, yieldToMain } from './yield'
 import { chatTypeOf, contactDisplayName, type AppDatabase } from './db'
 import { getGroupSendRestriction } from './groupPermissions'
 import {
@@ -824,7 +825,10 @@ export class WaClient {
       if (!isCurrent()) return
       try {
         if ((data.messages || []).length >= 30) markHang(`${this.accountId.slice(-6)} upsert ${data.type || 'notify'} n=${data.messages.length}`)
-        for (const msg of data.messages || []) {
+        const batch = data.messages || []
+        for (let bi = 0; bi < batch.length; bi++) {
+          const msg = batch[bi]
+          if (bi > 0 && everyNth(bi, 25)) await yieldToMain()
           try {
             const k = msg?.key || {}
             const outer = msg?.message
@@ -2385,7 +2389,11 @@ export class WaClient {
     const meJid = meInfo?.jid || jidNormalize(this.sock?.user?.id)
     const dtos: MessageDTO[] = []
     const revokes: Array<{ chatJid: string; targetId: string }> = []
-    for (const wm of messages) {
+    for (let mi = 0; mi < messages.length; mi++) {
+      const wm = messages[mi]
+      // A history set can carry thousands of messages; let the page breathe
+      // between slices instead of blocking it for the whole parse.
+      if (mi > 0 && everyNth(mi, 50)) await yieldToMain()
       try {
         if (wm?.key?.fromMe && wm.pushName) this.applyOwnName(wm.pushName)
         const histPin = extractPinMessage(wm)
@@ -2451,7 +2459,9 @@ export class WaClient {
     }
 
     // ensure chats referenced by conversations with lastMessage show previews
-    for (const conv of chats) {
+    for (let ci = 0; ci < chats.length; ci++) {
+      const conv = chats[ci]
+      if (everyNth(ci, 20)) await yieldToMain()
       if (conv.lastMessage) {
         try {
           // 'history' type: store the message without re-incrementing unread or

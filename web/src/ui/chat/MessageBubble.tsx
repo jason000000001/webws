@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   Clock,
@@ -65,6 +65,10 @@ interface BubbleProps {
   msg: MessageDTO
   chat: ChatDTO
   isGroup: boolean
+  /** Whether this message is the chat's active pin (computed by the list so memoized bubbles skip it). */
+  pinned?: boolean
+  /** Group metadata of the account; changes when a group's participants/names change. */
+  groupTick?: unknown
   flash?: boolean
   selectionMode?: boolean
   selected?: boolean
@@ -960,7 +964,7 @@ function ButtonsView({ msg }: { msg: MessageDTO }) {
 // Main bubble
 // ---------------------------------------------------------------------------
 
-export function MessageBubble({ msg, chat, isGroup, flash, selectionMode, selected, onToggleSelect, onStartSelect }: BubbleProps) {
+function MessageBubbleImpl({ msg, chat, isGroup, pinned, groupTick, flash, selectionMode, selected, onToggleSelect, onStartSelect }: BubbleProps) {
   const me = useUi((s) => s.me)
   const replyToMessage = useUi((s) => s.replyToMessage)
   const editMessageStart = useUi((s) => s.editMessageStart)
@@ -1092,10 +1096,7 @@ export function MessageBubble({ msg, chat, isGroup, flash, selectionMode, select
     }
   }
 
-  const pinnedNow =
-    !!chat.pinnedMessage &&
-    chat.pinnedMessage.msgId === msg.msgId &&
-    (!chat.pinnedMessage.expiresAt || chat.pinnedMessage.expiresAt > Date.now())
+  const pinnedNow = !!pinned
 
   const togglePin = async () => {
     try {
@@ -1539,7 +1540,7 @@ function groupReactions(msg: MessageDTO): Array<{ emoji: string; senders: string
 // Centered system / call messages
 // ---------------------------------------------------------------------------
 
-export function SystemMessage({ msg, isGroup }: { msg: MessageDTO; isGroup: boolean }) {
+function SystemMessageImpl({ msg, isGroup, groupTick }: { msg: MessageDTO; isGroup: boolean; groupTick?: unknown }) {
   // Re-derive stub text from the raw event so older stored messages pick up
   // improved participant-name parsing/localization immediately.
   const derivedText = (() => {
@@ -1590,5 +1591,27 @@ export function SystemMessage({ msg, isGroup }: { msg: MessageDTO; isGroup: bool
     </div>
   )
 }
+
+/**
+ * Messages rarely change, so skip re-rendering a bubble unless its own data
+ * (or the selection state) changed. A chat with thousands of messages would
+ * otherwise re-render every bubble on each incoming message.
+ */
+export const MessageBubble = memo(MessageBubbleImpl, (a, b) =>
+  a.msg === b.msg &&
+  a.chat.jid === b.chat.jid &&
+  a.chat.pinnedMessage === b.chat.pinnedMessage &&
+  a.isGroup === b.isGroup &&
+  a.pinned === b.pinned &&
+  a.groupTick === b.groupTick &&
+  a.flash === b.flash &&
+  a.selectionMode === b.selectionMode &&
+  a.selected === b.selected &&
+  a.onToggleSelect === b.onToggleSelect &&
+  a.onStartSelect === b.onStartSelect,
+)
+
+/** Re-derives its text from the raw event (a protobuf parse), so only re-render when the message or group data changed. */
+export const SystemMessage = memo(SystemMessageImpl, (a, b) => a.msg === b.msg && a.isGroup === b.isGroup && a.groupTick === b.groupTick)
 
 export { formatDayLabel }
