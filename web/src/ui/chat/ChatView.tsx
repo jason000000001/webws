@@ -59,6 +59,16 @@ export function ChatView() {
   const reconnectAccount = useUi((s) => s.reconnectAccount)
   const setForwardMessages = useUi((s) => s.setForwardMessages)
   const loadMedia = useUi((s) => s.loadMedia)
+  // long chats: the loaded part may not cover the whole chat in storage
+  const olderAvailable = useUi((s) => s.olderAvailable)
+  const newerAvailable = useUi((s) => s.newerAvailable)
+  const olderCount = useUi((s) => s.olderCount)
+  const newerCount = useUi((s) => s.newerCount)
+  const newBelowCount = useUi((s) => s.newBelowCount)
+  const storeLoadOlder = useUi((s) => s.loadOlderMessages)
+  const storeLoadNewer = useUi((s) => s.loadNewerMessages)
+  const jumpToRecent = useUi((s) => s.jumpToRecent)
+  const searchChatMessages = useUi((s) => s.searchChatMessages)
 
   // multi-select messages
   const [selectionMode, setSelectionMode] = useState(false)
@@ -76,6 +86,7 @@ export function ChatView() {
   const bottomRef = useRef<HTMLDivElement>(null)
   const prevChatRef = useRef<string | null>(null)
   const prevCountRef = useRef(0)
+  const prevLastIdRef = useRef<string | undefined>(undefined)
   const dragCounter = useRef(0)
   // Only a window of a long chat is rendered at once: the newest messages by
   // default, or a range around a jumped-to message; older/newer ones are
@@ -86,8 +97,13 @@ export function ChatView() {
   const [rangeTo, setRangeTo] = useState<string | null>(null)
   const prevHeightRef = useRef(0)
   const hiddenBeforeRef = useRef(0)
+  const olderLoadingRef = useRef(false)
   // scroll behaviour to apply once a ranged window has been reset to the newest messages
   const scrollAfterResetRef = useRef<ScrollBehavior | null>(null)
+  // reveal more of the window once the page read from storage is in the list
+  // (remembered with the list length it was requested at, so intermediate
+  // renders of the same list do not consume it)
+  const expandAfterLoadRef = useRef<{ dir: 'older' | 'newer'; listLen: number } | null>(null)
 
   const windowOf = useCallback(() => {
     const len = list.length
@@ -111,6 +127,26 @@ export function ChatView() {
     const next = Math.min(list.length, to + MESSAGE_WINDOW_STEP)
     setRangeTo(next >= list.length ? null : list[next].msgId)
   }, [list, windowOf])
+  const showOlderRef = useRef(showOlder)
+  showOlderRef.current = showOlder
+  const showNewerRef = useRef(showNewer)
+  showNewerRef.current = showNewer
+
+  /** The in-memory window reached the start of the loaded part: read the previous page from storage. */
+  const loadOlderPage = useCallback(async () => {
+    const el = listRef.current
+    if (el) prevHeightRef.current = el.scrollHeight
+    // keep the window on the same messages while older ones are prepended
+    setRangeFrom(list[windowOf().from]?.msgId ?? null)
+    expandAfterLoadRef.current = { dir: 'older', listLen: list.length }
+    await storeLoadOlder()
+  }, [list, windowOf, storeLoadOlder])
+
+  /** The window reached the end of the loaded part with a gap to the newest messages. */
+  const loadNewerPage = useCallback(async () => {
+    expandAfterLoadRef.current = { dir: 'newer', listLen: list.length }
+    await storeLoadNewer()
+  }, [list, storeLoadNewer])
 
   useLayoutEffect(() => {
     const el = listRef.current
@@ -123,10 +159,18 @@ export function ChatView() {
     }
     // keep the viewport in place when older messages are prepended
     const prev = prevHeightRef.current
-    if (!el || !prev) return
-    prevHeightRef.current = 0
-    el.scrollTop += el.scrollHeight - prev
-  }, [rangeFrom, rangeTo])
+    if (el && prev) {
+      prevHeightRef.current = 0
+      el.scrollTop += el.scrollHeight - prev
+    }
+    // a page read from storage is in the list now: reveal its next slice
+    const expand = expandAfterLoadRef.current
+    if (expand && expand.listLen !== list.length && !messagesLoading) {
+      expandAfterLoadRef.current = null
+      if (expand.dir === 'older') showOlderRef.current()
+      else showNewerRef.current()
+    }
+  }, [rangeFrom, rangeTo, list, messagesLoading])
 
   if (!chat) return null
 
@@ -170,12 +214,24 @@ export function ChatView() {
     return formatPhone(chat.phone || '') || '点击查看联系人信息'
   })()
 
-  // search matches
-  const searchMatches = useMemo(() => {
+  // search matches (whole chat in storage when only part of it is loaded)
+  const [searchMatches, setSearchMatches] = useState<string[]>([])
+  useEffect(() => {
     const q = chatSearch.trim().toLowerCase()
-    if (!q) return []
-    return messages.filter((m) => !m.deleted && (m.text || '').toLowerCase().includes(q)).map((m) => m.msgId)
-  }, [messages, chatSearch])
+    if (!q) {
+      setSearchMatches([])
+      return
+    }
+    if (!olderAvailable && !newerAvailable) {
+      setSearchMatches(messages.filter((m) => !m.deleted && (m.text || '').toLowerCase().includes(q)).map((m) => m.msgId))
+      return
+    }
+    let cancelled = false
+    searchChatMessages(q).then((ids) => { if (!cancelled) setSearchMatches(ids) }).catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [chatSearch, messages, olderAvailable, newerAvailable, searchChatMessages])
 
   const goSearch = useCallback(
     (dir: 1 | -1) => {
@@ -218,6 +274,7 @@ export function ChatView() {
     if (prevChatRef.current !== chat.jid) {
       prevChatRef.current = chat.jid
       prevCountRef.current = 0
+      prevLastIdRef.current = undefined
       // jump to bottom after messages render
       requestAnimationFrame(() => scrollToBottom('auto'))
     }
@@ -228,20 +285,25 @@ export function ChatView() {
     if (!el) return
     const live = messages.filter((m) => m.content.type !== 'system')
     const count = live.length
+    const last = live[live.length - 1]
     if (count > prevCountRef.current) {
-      const last = live[live.length - 1]
       const added = count - prevCountRef.current
       prevCountRef.current = count
+      // an older page read from storage also grows the list; only a new last
+      // message means something arrived
+      const arrived = last?.msgId !== prevLastIdRef.current
+      prevLastIdRef.current = last?.msgId
       // inside a range around an older message the list bottom is not the latest message
       const ranged = rangeFrom !== null || rangeTo !== null
       const nearBottom = !ranged && el.scrollHeight - el.scrollTop - el.clientHeight < 180
-      if (nearBottom || last?.fromMe || added >= 20 || messagesLoading) {
+      if (arrived && (nearBottom || last?.fromMe || added >= 20 || messagesLoading)) {
         requestAnimationFrame(() => scrollToBottom('auto'))
-      } else if (last && !last.fromMe) {
+      } else if (arrived && last && !last.fromMe) {
         setHasNewBelow(true)
       }
     } else {
       prevCountRef.current = count
+      prevLastIdRef.current = last?.msgId
     }
   }, [messages, messagesLoading, scrollToBottom, rangeFrom, rangeTo])
 
@@ -270,8 +332,30 @@ export function ChatView() {
     const bottom = el.scrollHeight - el.scrollTop - el.clientHeight < 160
     setAtBottom(bottom)
     if (bottom) setHasNewBelow(false)
-    if (hiddenBeforeRef.current > 0 && el.scrollTop < 240) showOlder()
+    if (el.scrollTop < 240) {
+      if (hiddenBeforeRef.current > 0) showOlder()
+      else if (olderAvailable && !olderLoadingRef.current) {
+        olderLoadingRef.current = true
+        void loadOlderPage().finally(() => {
+          olderLoadingRef.current = false
+        })
+      }
+    }
   }
+
+  // live messages that arrived below the loaded part (after a jump into old history)
+  useEffect(() => {
+    if (newBelowCount > 0) setHasNewBelow(true)
+  }, [newBelowCount])
+
+  /** Back to the newest messages: reload them first when the open part ends before the end. */
+  const backToLatest = useCallback(
+    async (behavior: ScrollBehavior) => {
+      if (newerAvailable) await jumpToRecent()
+      scrollToBottom(behavior)
+    },
+    [newerAvailable, jumpToRecent, scrollToBottom],
+  )
 
   // close search / clear selection when switching chats
   useEffect(() => {
@@ -781,13 +865,16 @@ export function ChatView() {
         ) : (
           <>
             <div className="mb-2 flex flex-col items-center gap-2">
-              {hiddenBefore > 0 && (
+              {(hiddenBefore > 0 || olderAvailable) && (
                 <button
                   type="button"
-                  onClick={showOlder}
+                  onClick={() => {
+                    if (hiddenBefore > 0) showOlder()
+                    else void loadOlderPage()
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-bubble-sys)] px-3 py-1 text-[12px] text-[var(--text-secondary)] shadow-sm hover:bg-[var(--bg-hover)]"
                 >
-                  <ChevronUp size={13} /> 显示更早的 {hiddenBefore} 条消息
+                  <ChevronUp size={13} /> 显示更早的 {hiddenBefore > 0 ? hiddenBefore : olderCount} 条消息
                 </button>
               )}
               <button
@@ -813,14 +900,17 @@ export function ChatView() {
               </div>
             )}
             {rendered}
-            {hiddenAfter > 0 && (
+            {(hiddenAfter > 0 || newerAvailable) && (
               <div className="mt-2 flex justify-center">
                 <button
                   type="button"
-                  onClick={showNewer}
+                  onClick={() => {
+                    if (hiddenAfter > 0) showNewer()
+                    else void loadNewerPage()
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-bubble-sys)] px-3 py-1 text-[12px] text-[var(--text-secondary)] shadow-sm hover:bg-[var(--bg-hover)]"
                 >
-                  <ChevronDown size={13} /> 显示之后的 {hiddenAfter} 条消息
+                  <ChevronDown size={13} /> 显示之后的 {hiddenAfter > 0 ? hiddenAfter : newerCount} 条消息
                 </button>
               </div>
             )}
@@ -836,7 +926,7 @@ export function ChatView() {
         {hasNewBelow && (
           <button
             type="button"
-            onClick={() => scrollToBottom('smooth')}
+            onClick={() => void backToLatest('smooth')}
             className="sticky bottom-3 left-full z-20 mr-4 flex h-10 w-10 -translate-x-1 items-center justify-center rounded-full bg-[var(--bg-header)] text-[var(--icon)] shadow-lg hover:text-[var(--text-primary)]"
             title="有新消息"
           >

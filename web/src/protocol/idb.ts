@@ -115,6 +115,92 @@ export class IdbDatabase {
     return reqToPromise(tx.objectStore(store).count())
   }
 
+  async getAllKeysByIndex(store: string, index: string, query: IDBValidKey | IDBKeyRange): Promise<IDBValidKey[]> {
+    const db = await this.open()
+    const tx = db.transaction(store, 'readonly')
+    return reqToPromise(tx.objectStore(store).index(index).getAllKeys(query))
+  }
+
+  async countByIndex(store: string, index: string, range?: IDBKeyRange | IDBValidKey): Promise<number> {
+    const db = await this.open()
+    const tx = db.transaction(store, 'readonly')
+    return reqToPromise(tx.objectStore(store).index(index).count(range))
+  }
+
+  /**
+   * First `count` records of an index range in cursor direction (`prev` = newest
+   * first for a timestamp index), skipping records for which `skip` returns true.
+   * `exhausted` reports that the range ended before `count` records were read.
+   */
+  async readPage<T = any>(store: string, index: string, range: IDBKeyRange | IDBValidKey, dir: IDBCursorDirection, count: number, skip?: (value: T) => boolean): Promise<{ items: T[]; exhausted: boolean }> {
+    const items: T[] = []
+    if (count <= 0) return { items, exhausted: false }
+    const db = await this.open()
+    const tx = db.transaction(store, 'readonly')
+    let exhausted = false
+    await new Promise<void>((resolve, reject) => {
+      const req = tx.objectStore(store).index(index).openCursor(range, dir)
+      req.onerror = () => reject(req.error || new Error('IndexedDB request failed'))
+      req.onsuccess = () => {
+        const cur = req.result
+        if (!cur) {
+          exhausted = true
+          resolve()
+          return
+        }
+        const value = cur.value as T
+        if (!skip || !skip(value)) {
+          items.push(value)
+          if (items.length >= count) {
+            resolve()
+            return
+          }
+        }
+        cur.continue()
+      }
+    })
+    return { items, exhausted }
+  }
+
+  /** Cursor walk over an index range; return false from `cb` to stop early. */
+  async scanIndex<T = any>(store: string, index: string, range: IDBKeyRange | IDBValidKey, dir: IDBCursorDirection, cb: (value: T) => boolean | void): Promise<void> {
+    const db = await this.open()
+    const tx = db.transaction(store, 'readonly')
+    await new Promise<void>((resolve, reject) => {
+      const req = tx.objectStore(store).index(index).openCursor(range, dir)
+      req.onerror = () => reject(req.error || new Error('IndexedDB request failed'))
+      req.onsuccess = () => {
+        const cur = req.result
+        if (!cur || cb(cur.value as T) === false) {
+          resolve()
+          return
+        }
+        cur.continue()
+      }
+    })
+  }
+
+  /** Keys of `keys` that exist in `store` (one read-only transaction, values are not deserialized). */
+  async existingKeys(store: string, keys: IDBValidKey[]): Promise<Set<string>> {
+    const out = new Set<string>()
+    if (!keys.length) return out
+    const db = await this.open()
+    const tx = db.transaction(store, 'readonly')
+    const os = tx.objectStore(store)
+    await new Promise<void>((resolve, reject) => {
+      let pending = keys.length
+      for (const key of keys) {
+        const req = os.getKey(key)
+        req.onsuccess = () => {
+          if (req.result !== undefined) out.add(String(key))
+          if (--pending === 0) resolve()
+        }
+        req.onerror = () => reject(req.error || new Error('IndexedDB request failed'))
+      }
+    })
+    return out
+  }
+
   /** Records for `keys` that exist (one read-only transaction), keyed by String(key). */
   async getMany<T = any>(store: string, keys: IDBValidKey[]): Promise<Map<string, T>> {
     const out = new Map<string, T>()

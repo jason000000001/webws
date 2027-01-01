@@ -1399,8 +1399,7 @@ export class WaClient {
       const targets: string[] = []
       for (const chat of this.db.allChats()) {
         try {
-          const list = await this.db.loadMessages(chat.jid)
-          if (list.some((m: any) => m?.content?.media && !m?.raw?.message)) targets.push(chat.jid)
+          if (await this.db.hasMediaWithoutRaw(chat.jid)) targets.push(chat.jid)
         } catch {
           // ignore
         }
@@ -4432,8 +4431,8 @@ export class WaClient {
   // ------------------------------------------------------------------ history backfill
   async fetchMoreHistory(chatJid: string): Promise<boolean> {
     const sock = this.requireSock()
-    const msgs = await this.db.loadMessages(chatJid)
-    const oldest = msgs.find((m) => m.raw?.key && m.content.type !== 'system')
+    // the oldest message in storage, not just the oldest loaded one
+    const oldest = await this.db.oldestMessageWithKey(chatJid)
     if (!oldest?.raw?.key) return false
     const key = { ...oldest.raw.key, remoteJid: oldest.raw.key.remoteJid || chatJid }
     await sock.fetchMessageHistory(50, key, oldest.ts)

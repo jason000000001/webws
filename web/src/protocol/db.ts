@@ -4,6 +4,7 @@
 // account that is currently open in the UI.
 
 import { STORES, getAccountIdb, type IdbDatabase } from './idb'
+import { markHang } from '../state/hangWatch'
 import { formatPhone, jidNormalize, jidPhoneLabel, jidPlaceholderLabel, jidToPhone, parseIncoming, previewText } from './normalize'
 import type { ChatDTO, ChatGroupDTO, ChatType, ContactDTO, GroupDTO, MessageDTO, StatusGroup } from './types'
 
@@ -37,11 +38,23 @@ function previewWithState(m: Pick<MessageDTO, 'text' | 'content' | 'revoked'> | 
   return base
 }
 
+/** Messages cached per chat on first load; older pages are read on demand. */
+const CHAT_CACHE_MAX = 200
+const CHAT_PAGE = 200
+
+function byTime(a: MessageDTO, b: MessageDTO): number {
+  return a.ts - b.ts || (a.msgId < b.msgId ? -1 : 1)
+}
+
 export class AppDatabase {
   chats = new Map<string, ChatDTO>()
   contacts = new Map<string, ContactDTO>()
   groups = new Map<string, GroupDTO>()
   private msgCache = new Map<string, MessageDTO[]>()
+  /** For partially cached chats: whether storage holds messages before / after the cached part. */
+  private chatRanges = new Map<string, { older: boolean; newer: boolean }>()
+  /** Live messages that arrived for a chat while its cached part ended before the newest message. */
+  private pendingNew = new Map<string, number>()
   private listeners = new Set<Listener>()
   private loaded = false
   private activeChat: string | null = null
@@ -203,6 +216,8 @@ export class AppDatabase {
 
   disposeCache() {
     this.msgCache.clear()
+    this.chatRanges.clear()
+    this.pendingNew.clear()
   }
 
   /**
@@ -327,6 +342,8 @@ export class AppDatabase {
     this.contacts.clear()
     this.groups.clear()
     this.msgCache.clear()
+    this.chatRanges.clear()
+    this.pendingNew.clear()
     this.loaded = false
     await this.init()
     this.emit({ type: 'refresh' })
@@ -600,6 +617,10 @@ export class AppDatabase {
     }
     this.msgCache.delete(lidJid)
     this.msgCache.delete(pnJid)
+    this.chatRanges.delete(lidJid)
+    this.chatRanges.delete(pnJid)
+    this.pendingNew.delete(lidJid)
+    this.pendingNew.delete(pnJid)
 
     if (lidChat) {
       this.chats.delete(lidJid)
@@ -642,7 +663,8 @@ export class AppDatabase {
 
     // warm cache and notify the active chat view
     const fresh = await this.idb.getByIndex<MessageDTO>(STORES.messages, 'by_chat', pnJid)
-    fresh.sort((a, b) => a.ts - b.ts || (a.msgId < b.msgId ? -1 : 1))
+    fresh.sort(byTime)
+    this.chatRanges.delete(pnJid)
     if (fresh.length || pnChat || this.msgCache.has(pnJid)) this.msgCache.set(pnJid, fresh)
     this.emit({ type: 'messages:bulk', chatJid: pnJid, messages: fresh })
   }
@@ -817,8 +839,8 @@ export class AppDatabase {
     this.chats.delete(jid)
     this.msgCache.delete(jid)
     await this.idb.delete(STORES.chats, jid)
-    const keys = await this.idb.getByIndex<MessageDTO>(STORES.messages, 'by_chat', jid)
-    if (keys.length) await this.idb.deleteMany(STORES.messages, keys.map((m) => m.id))
+    const keys = await this.idb.getAllKeysByIndex(STORES.messages, 'by_chat', jid)
+    if (keys.length) await this.idb.deleteMany(STORES.messages, keys)
     this.emit({ type: 'chat:delete', jid })
   }
 
@@ -966,26 +988,153 @@ export class AppDatabase {
   }
 
   // ================= messages =================
+  /**
+   * Messages of a chat, oldest first. Long chats are only partially cached:
+   * the newest `CHAT_CACHE_MAX` are read and older pages loaded on demand
+   * (`loadOlderMessages`), because deserializing thousands of records with
+   * their raw payloads blocks the main thread for seconds on slow machines.
+   */
   async loadMessages(chatJid: string): Promise<MessageDTO[]> {
     const cached = this.msgCache.get(chatJid)
     if (cached) return cached
-    const msgs = await this.idb.getByIndex<MessageDTO>(STORES.messages, 'by_chat', chatJid)
-    msgs.sort((a, b) => a.ts - b.ts || (a.msgId < b.msgId ? -1 : 1))
-    this.msgCache.set(chatJid, msgs)
-    return msgs
+    const page = await this.idb.readPage<MessageDTO>(STORES.messages, 'by_chat_ts', this.chatRange(chatJid), 'prev', CHAT_CACHE_MAX)
+    page.items.sort(byTime)
+    this.msgCache.set(chatJid, page.items)
+    if (page.exhausted) this.chatRanges.delete(chatJid)
+    else this.chatRanges.set(chatJid, { older: true, newer: false })
+    this.pendingNew.delete(chatJid)
+    markHang(`loadMsgs ${chatJid.slice(-6)} n=${page.items.length}${page.exhausted ? '' : ' +older'}`)
+    return page.items
+  }
+
+  /** Drop whatever part of the chat is cached and load the newest messages again. */
+  async loadRecentIntoCache(chatJid: string): Promise<MessageDTO[]> {
+    this.msgCache.delete(chatJid)
+    this.chatRanges.delete(chatJid)
+    return this.loadMessages(chatJid)
+  }
+
+  /** Which parts of the chat are not in memory (both false: the whole chat is cached). */
+  cacheState(chatJid: string): { older: boolean; newer: boolean } {
+    return this.chatRanges.get(chatJid) || { older: false, newer: false }
+  }
+
+  /** Newest `count` messages of a chat without caching the chat (e.g. device backup). */
+  async loadRecentMessages(chatJid: string, count: number): Promise<MessageDTO[]> {
+    const cached = this.msgCache.get(chatJid)
+    if (cached && (!this.chatRanges.get(chatJid)?.newer || false)) return cached.slice(-count)
+    const page = await this.idb.readPage<MessageDTO>(STORES.messages, 'by_chat_ts', this.chatRange(chatJid), 'prev', count)
+    return page.items.sort(byTime)
+  }
+
+  /** Number of messages stored before the oldest cached one (counts keys only, no deserialization). */
+  async countOlderMessages(chatJid: string): Promise<number> {
+    const list = this.msgCache.get(chatJid)
+    if (!list || !this.chatRanges.get(chatJid)?.older) return 0
+    return this.idb.countByIndex(STORES.messages, 'by_chat_ts', IDBKeyRange.upperBound([chatJid, list[0].ts]))
+  }
+
+  /** Number of messages stored after the newest cached one (only set after `loadMessagesAround`). */
+  async countNewerMessages(chatJid: string): Promise<number> {
+    const list = this.msgCache.get(chatJid)
+    if (!list || !this.chatRanges.get(chatJid)?.newer) return 0
+    return this.idb.countByIndex(STORES.messages, 'by_chat_ts', IDBKeyRange.lowerBound([chatJid, list[list.length - 1].ts]))
+  }
+
+  /** Prepend the next older page to the cached part of the chat; returns how many were added. */
+  async loadOlderMessages(chatJid: string, count = CHAT_PAGE): Promise<number> {
+    const list = this.msgCache.get(chatJid)
+    const range = this.chatRanges.get(chatJid)
+    if (!list || !range?.older || !list.length) return 0
+    const loaded = new Set(list.map((m) => m.id))
+    const page = await this.idb.readPage<MessageDTO>(STORES.messages, 'by_chat_ts', IDBKeyRange.upperBound([chatJid, list[0].ts]), 'prev', count, (m) => loaded.has(m.id))
+    if (page.items.length) list.unshift(...page.items.sort(byTime))
+    if (page.exhausted) range.older = false
+    return page.items.length
+  }
+
+  /** Append the next newer page (after a jump into an unloaded part of the chat). */
+  async loadNewerMessages(chatJid: string, count = CHAT_PAGE): Promise<number> {
+    const list = this.msgCache.get(chatJid)
+    const range = this.chatRanges.get(chatJid)
+    if (!list || !range?.newer) return 0
+    const loaded = new Set(list.map((m) => m.id))
+    const page = await this.idb.readPage<MessageDTO>(STORES.messages, 'by_chat_ts', IDBKeyRange.lowerBound([chatJid, list[list.length - 1].ts]), 'next', count, (m) => loaded.has(m.id))
+    if (page.items.length) list.push(...page.items.sort(byTime))
+    if (page.exhausted) {
+      range.newer = false
+      this.pendingNew.delete(chatJid)
+    }
+    return page.items.length
+  }
+
+  /** Cache a window around a message that is not in the cached part; false if it no longer exists. */
+  async loadMessagesAround(chatJid: string, msgId: string, before = 80, after = 80): Promise<boolean> {
+    const cached = this.msgCache.get(chatJid)
+    if (cached && !this.chatRanges.get(chatJid)?.older && !this.chatRanges.get(chatJid)?.newer) return true
+    const target = await this.findMessage(chatJid, msgId)
+    if (!target) return false
+    const skip = (m: MessageDTO) => m.chatJid !== chatJid || m.msgId === msgId
+    const older = await this.idb.readPage<MessageDTO>(STORES.messages, 'by_chat_ts', IDBKeyRange.upperBound([chatJid, target.ts]), 'prev', before, skip)
+    const newer = await this.idb.readPage<MessageDTO>(STORES.messages, 'by_chat_ts', IDBKeyRange.lowerBound([chatJid, target.ts]), 'next', after, skip)
+    const merged = new Map<string, MessageDTO>()
+    for (const m of older.items) merged.set(m.msgId, m)
+    merged.set(msgId, target)
+    for (const m of newer.items) if (!merged.has(m.msgId)) merged.set(m.msgId, m)
+    this.msgCache.set(chatJid, [...merged.values()].sort(byTime))
+    this.chatRanges.set(chatJid, { older: !older.exhausted, newer: !newer.exhausted })
+    this.pendingNew.delete(chatJid)
+    return true
+  }
+
+  /** Text search over the whole chat in storage (works for the uncached part too); message ids, oldest first. */
+  async searchChatMessages(chatJid: string, query: string, limit = 200): Promise<string[]> {
+    const q = query.trim().toLowerCase()
+    if (!q) return []
+    const ids: string[] = []
+    await this.idb.scanIndex<MessageDTO>(STORES.messages, 'by_chat_ts', this.chatRange(chatJid), 'next', (m) => {
+      if (ids.length >= limit) return false
+      if (!m.deleted && (m.text || '').toLowerCase().includes(q)) ids.push(m.msgId)
+      return true
+    })
+    return ids
   }
 
   getCachedMessages(chatJid: string): MessageDTO[] | undefined {
     return this.msgCache.get(chatJid)
   }
 
+  /** Whether one of the newest `limit` stored messages of the chat is media without its raw payload. */
+  async hasMediaWithoutRaw(chatJid: string, limit = 200): Promise<boolean> {
+    let left = limit
+    let found = false
+    await this.idb.scanIndex<MessageDTO>(STORES.messages, 'by_chat_ts', this.chatRange(chatJid), 'prev', (m) => {
+      if ((m.content as any)?.media && !m.raw?.message) {
+        found = true
+        return false
+      }
+      return --left > 0
+    })
+    return found
+  }
+
+  /** Oldest stored message of the chat that can anchor a history request to the phone. */
+  async oldestMessageWithKey(chatJid: string): Promise<MessageDTO | undefined> {
+    const page = await this.idb.readPage<MessageDTO>(STORES.messages, 'by_chat_ts', this.chatRange(chatJid), 'next', 50)
+    return page.items.find((m) => m.raw?.key && m.content.type !== 'system')
+  }
+
+  private chatRange(chatJid: string): IDBKeyRange {
+    return IDBKeyRange.bound([chatJid, 0], [chatJid, Number.MAX_SAFE_INTEGER])
+  }
+
   /** Push name seen on a recent incoming message of a direct chat (for chats that have no contact name). */
   async recentSenderName(chatJid: string): Promise<string | undefined> {
     const ok = (m: MessageDTO | undefined) => !!m && !m.fromMe && !!m.senderName && m.content?.type !== 'system' && !m.revoked && !m.deleted
     const cached = this.msgCache.get(chatJid)
-    if (cached) return [...cached].reverse().find(ok)?.senderName
-    const list = await this.idb.getLatestByIndex<MessageDTO>(STORES.messages, 'by_chat', chatJid, 30)
-    return list.find(ok)?.senderName
+    if (cached && !this.chatRanges.get(chatJid)?.newer) return [...cached].reverse().find(ok)?.senderName
+    const page = await this.idb.readPage<MessageDTO>(STORES.messages, 'by_chat_ts', this.chatRange(chatJid), 'prev', 30)
+    return page.items.find(ok)?.senderName
   }
 
   async findMessageByMsgId(msgId: string, chatHint?: string): Promise<MessageDTO | undefined> {
@@ -1017,7 +1166,15 @@ export class AppDatabase {
   private insertIntoCache(msg: MessageDTO) {
     const list = this.msgCache.get(msg.chatJid)
     if (!list) return
+    const range = this.chatRanges.get(msg.chatJid)
+    // an update of a cached message always lands; new ones only inside the cached part
     const idx = list.findIndex((m) => m.msgId === msg.msgId)
+    if (idx < 0 && range?.newer) {
+      // the cached window ends before the newest message: nothing to show yet
+      this.pendingNew.set(msg.chatJid, (this.pendingNew.get(msg.chatJid) || 0) + 1)
+      return
+    }
+    if (idx < 0 && range?.older && list.length && msg.ts < list[0].ts) return
     if (idx >= 0) {
       list[idx] = msg
       return
@@ -1113,9 +1270,11 @@ export class AppDatabase {
   }
 
   async clearChatMessages(chatJid: string): Promise<void> {
-    const msgs = await this.idb.getByIndex<MessageDTO>(STORES.messages, 'by_chat', chatJid)
-    if (msgs.length) await this.idb.deleteMany(STORES.messages, msgs.map((m) => m.id))
+    const keys = await this.idb.getAllKeysByIndex(STORES.messages, 'by_chat', chatJid)
+    if (keys.length) await this.idb.deleteMany(STORES.messages, keys)
     this.msgCache.set(chatJid, [])
+    this.chatRanges.delete(chatJid)
+    this.pendingNew.delete(chatJid)
     const chat = this.chats.get(chatJid)
     if (chat) {
       chat.lastMsgAt = 0
@@ -1145,10 +1304,12 @@ export class AppDatabase {
     for (const [chatJid, list] of byChat) {
       const cached = this.msgCache.get(chatJid)
       if (cached) {
+        const range = this.chatRanges.get(chatJid)
+        const cutoff = range?.older && cached.length ? cached[0].ts : -Infinity
         const map = new Map(cached.map((m) => [m.msgId, m]))
-        for (const m of list) map.set(m.msgId, m)
-        const merged = [...map.values()].sort((a, b) => a.ts - b.ts || (a.msgId < b.msgId ? -1 : 1))
-        this.msgCache.set(chatJid, merged)
+        // only messages inside the cached part belong in it
+        if (!range?.newer) for (const m of list) if (m.ts >= cutoff) map.set(m.msgId, m)
+        this.msgCache.set(chatJid, [...map.values()].sort(byTime))
       }
       this.emit({ type: 'messages:bulk', chatJid, messages: list })
     }
@@ -1275,6 +1436,8 @@ export class AppDatabase {
     this.contacts.clear()
     this.groups.clear()
     this.msgCache.clear()
+    this.chatRanges.clear()
+    this.pendingNew.clear()
     this.statusViewed.clear()
     this.activeChat = null
     this.emit({ type: 'refresh' })

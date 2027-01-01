@@ -116,6 +116,13 @@ interface UiState {
   scrollToMsgId: string | null
   flashMsgId: string | null
   translateSettings: TranslateSettings
+  /** Long chats are only partly in memory: messages before / after the loaded part still exist in storage. */
+  olderAvailable: boolean
+  newerAvailable: boolean
+  olderCount: number
+  newerCount: number
+  /** Live messages that arrived below the loaded part of the open chat. */
+  newBelowCount: number
 
   bootstrap: () => Promise<void>
   updateTranslateSettings: (patch: Partial<TranslateSettings>) => void
@@ -150,7 +157,17 @@ interface UiState {
   openStatusViewer: (groups: StatusGroup[], gi: number, ii?: number) => void
   closeStatusViewer: () => void
   setStatusViewer: (gi: number, ii: number) => void
-  jumpToMessage: (msgId: string) => void
+  /** Scroll to a message, loading the part of the chat around it first when needed. */
+  jumpToMessage: (msgId: string) => Promise<void>
+  /** Messages of the open chat stored before / after the loaded part (see `olderAvailable`). */
+  loadOlderMessages: () => Promise<number>
+  loadNewerMessages: () => Promise<number>
+  /** Replace the loaded part with the newest messages (after a jump into old history). */
+  jumpToRecent: () => Promise<void>
+  /** Text search over the whole open chat in storage; message ids, oldest first. */
+  searchChatMessages: (query: string) => Promise<string[]>
+  /** Re-count the messages stored before / after the loaded part of the open chat. */
+  refreshRangeCounts: (jid: string) => Promise<void>
   setModal: (modal: ModalState) => void
   setTheme: (theme: 'dark' | 'light') => void
   setSoundEnabled: (v: boolean) => void
@@ -275,6 +292,11 @@ export const useUi = create<UiState>((set, get) => ({
   scrollToMsgId: null,
   flashMsgId: null,
   translateSettings: { ...DEFAULT_TRANSLATE_SETTINGS, enabledProviders: [...DEFAULT_TRANSLATE_SETTINGS.enabledProviders] },
+  olderAvailable: false,
+  newerAvailable: false,
+  olderCount: 0,
+  newerCount: 0,
+  newBelowCount: 0,
 
   toast: (text, kind = 'info') => {
     const id = toastSeq++
@@ -429,6 +451,16 @@ export const useUi = create<UiState>((set, get) => ({
         }
         case 'message': {
           if (ev.message.chatJid === s.activeChatJid) {
+            const known = s.messages.some((m) => m.msgId === ev.message.msgId)
+            if (!known) {
+              const range = db.cacheState(s.activeChatJid)
+              if (range.newer) {
+                // the open chat shows a window that ends before the newest message
+                set({ newBelowCount: (s.newBelowCount || 0) + 1 })
+                break
+              }
+              if (range.older && s.messages.length && ev.message.ts < s.messages[0].ts) break
+            }
             const nextMessages = upsertMessageSorted(s.messages, ev.message)
             set({ messages: nextMessages })
             enqueueIncomingTranslations(nextMessages)
@@ -443,10 +475,12 @@ export const useUi = create<UiState>((set, get) => ({
         }
         case 'messages:bulk': {
           if (ev.chatJid === s.activeChatJid) {
-            const cached = client.db.getCachedMessages(ev.chatJid)
+            const cached = db.getCachedMessages(ev.chatJid)
             if (cached) {
-              set({ messages: cached.slice() })
+              const range = db.cacheState(ev.chatJid)
+              set({ messages: cached.slice(), olderAvailable: range.older, newerAvailable: range.newer })
               enqueueIncomingTranslations(cached)
+              if (range.older || range.newer) void get().refreshRangeCounts(ev.chatJid)
             }
           }
           if (ev.chatJid === 'status@broadcast') {
@@ -675,7 +709,7 @@ export const useUi = create<UiState>((set, get) => ({
 
   selectChat: async (jid) => {
     if (!jid) {
-      set({ activeChatJid: null, messages: [], replyTo: null, editing: null })
+      set({ activeChatJid: null, messages: [], replyTo: null, editing: null, olderAvailable: false, newerAvailable: false, olderCount: 0, newerCount: 0, newBelowCount: 0 })
       wa.setActiveChat(null)
       return
     }
@@ -692,8 +726,10 @@ export const useUi = create<UiState>((set, get) => ({
         return { ...m, translating: false, translateError: undefined }
       })
       if (get().activeChatJid === jid) {
-        set({ messages: msgs, messagesLoading: false })
+        const range = db.cacheState(jid)
+        set({ messages: msgs, messagesLoading: false, olderAvailable: range.older, newerAvailable: range.newer, newBelowCount: 0 })
         enqueueIncomingTranslations(msgs)
+        if (range.older || range.newer) void get().refreshRangeCounts(jid)
       }
       const chat = db.getChat(jid)
       if (chat && chat.unread) set((s) => ({ chats: upsertBy(s.chats, { ...chat, unread: 0 }, (c) => c.jid) }))
@@ -709,8 +745,10 @@ export const useUi = create<UiState>((set, get) => ({
     const msgs = db.getCachedMessages(jid) || (await db.loadMessages(jid))
     if (get().activeChatJid === jid) {
       const cleaned = msgs.map((m) => (m.translating ? { ...m, translating: false } : m))
-      set({ messages: cleaned.slice() })
+      const range = db.cacheState(jid)
+      set({ messages: cleaned.slice(), olderAvailable: range.older, newerAvailable: range.newer })
       enqueueIncomingTranslations(cleaned)
+      if (range.older || range.newer) void get().refreshRangeCounts(jid)
     }
   },
 
@@ -787,11 +825,69 @@ export const useUi = create<UiState>((set, get) => ({
     set({ statusViewer: { ...sv, gi, ii: safeIi } })
   },
 
-  jumpToMessage: (msgId) => {
+  jumpToMessage: async (msgId) => {
+    const jid = get().activeChatJid
+    if (jid && get().activeAccountId && !get().messages.some((m) => m.msgId === msgId)) {
+      // the target is outside the loaded part of a long chat
+      if (!(await db.loadMessagesAround(jid, msgId))) {
+        get().toast('未找到该消息', 'error')
+        return
+      }
+      if (get().activeChatJid !== jid) return
+      const range = db.cacheState(jid)
+      set({ messages: (db.getCachedMessages(jid) || []).slice(), olderAvailable: range.older, newerAvailable: range.newer, newBelowCount: 0 })
+      void get().refreshRangeCounts(jid)
+    }
     set({ scrollToMsgId: msgId, flashMsgId: msgId })
     setTimeout(() => {
       if (get().flashMsgId === msgId) set({ flashMsgId: null })
     }, 1800)
+  },
+
+  loadOlderMessages: async () => {
+    const jid = get().activeChatJid
+    if (!jid || !get().activeAccountId) return 0
+    const added = await db.loadOlderMessages(jid)
+    if (added && get().activeChatJid === jid) {
+      const range = db.cacheState(jid)
+      set({ messages: (db.getCachedMessages(jid) || []).slice(), olderAvailable: range.older })
+      void get().refreshRangeCounts(jid)
+    }
+    return added
+  },
+
+  loadNewerMessages: async () => {
+    const jid = get().activeChatJid
+    if (!jid || !get().activeAccountId) return 0
+    const added = await db.loadNewerMessages(jid)
+    if (added && get().activeChatJid === jid) {
+      const range = db.cacheState(jid)
+      set({ messages: (db.getCachedMessages(jid) || []).slice(), newerAvailable: range.newer, newBelowCount: 0 })
+      void get().refreshRangeCounts(jid)
+    }
+    return added
+  },
+
+  jumpToRecent: async () => {
+    const jid = get().activeChatJid
+    if (!jid || !get().activeAccountId) return
+    await db.loadRecentIntoCache(jid)
+    if (get().activeChatJid !== jid) return
+    const range = db.cacheState(jid)
+    set({ messages: (db.getCachedMessages(jid) || []).slice(), olderAvailable: range.older, newerAvailable: range.newer, newBelowCount: 0 })
+    void get().refreshRangeCounts(jid)
+  },
+
+  searchChatMessages: async (query) => {
+    const jid = get().activeChatJid
+    if (!jid || !get().activeAccountId) return []
+    return db.searchChatMessages(jid, query)
+  },
+
+  refreshRangeCounts: async (jid) => {
+    if (!get().activeAccountId) return
+    const [olderCount, newerCount] = await Promise.all([db.countOlderMessages(jid), db.countNewerMessages(jid)])
+    if (get().activeChatJid === jid) set({ olderCount, newerCount })
   },
 
   setModal: (modal) => set({ modal }),

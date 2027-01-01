@@ -667,8 +667,8 @@ class AccountManager {
         for (const chat of ordered) {
           if (budget <= 0) break
           try {
-            const list = await client.db.loadMessages(chat.jid)
-            const slice = (list || []).slice(-Math.min(50, budget))
+            const list = await client.db.loadRecentMessages(chat.jid, Math.min(50, budget))
+            const slice = list || []
             for (const m of slice) {
               const { raw, pending, mediaLoading, mediaError, mediaUrl, ...rest } = m as any
               const backupRaw = raw ? stripRawForBackup(raw) : undefined
@@ -720,6 +720,20 @@ class AccountManager {
     } catch (err) {
       console.warn('[accounts] sync device to backend failed', accountId, err)
     }
+  }
+
+  /** The local account record that a backend device record belongs to, if any. */
+  private localRecordFor(dev: BackendDeviceRecord) {
+    const phone = String(dev.Phone || '').replace(/\D/g, '')
+    const jid = jidNormalize(dev.Jid || '')
+    const lid = jidNormalize(dev.Lid || '')
+    for (const r of this.records.values()) {
+      if (dev.DeviceKey && this.deviceKeyFor(r) === dev.DeviceKey) return r
+      if (phone && r.phone && String(r.phone).replace(/\D/g, '') === phone) return r
+      if (jid && r.jid && jidNormalize(r.jid) === jid) return r
+      if (lid && r.lid && jidNormalize(r.lid) === lid) return r
+    }
+    return undefined
   }
 
   /** Merge chats/contacts/groups/messages from the backend into an existing local account. */
@@ -802,24 +816,32 @@ class AccountManager {
       if (Array.isArray(dev.Messages) && dev.Messages.length) {
         try {
           const idb = getAccountIdb(accountId)
-          // Read only the records that may collide (one transaction) instead of
-          // the whole message store, and revive the raw payloads in slices so
-          // the event loop keeps handling input between them.
-          const keys = dev.Messages.filter((m: any) => m && m.id).map((m: any) => String(m.id))
-          const existingById = await idb.getMany<any>('messages', keys)
+          // Existence is checked by key only (no deserialization of the local
+          // store); just the media messages that might need their raw payload
+          // repaired are read, and the payloads are revived in slices so the
+          // event loop keeps handling input between them.
+          const valid = dev.Messages.filter((m: any) => m && m.id && m.chatJid && m.msgId)
+          const existing = await idb.existingKeys('messages', valid.map((m: any) => String(m.id)))
+          const mediaWithRaw = valid.filter((m: any) => m.content?.media && m.raw?.message).map((m: any) => String(m.id))
+          const existingMedia = new Map<string, any>()
+          for (let i = 0; i < mediaWithRaw.length; i += 40) {
+            // each record carries its raw payload; read them in small slices
+            if (i > 0) await yieldToMain()
+            for (const [k, v] of await idb.getMany<any>('messages', mediaWithRaw.slice(i, i + 40))) existingMedia.set(k, v)
+          }
           const toIngest: any[] = []
-          for (let i = 0; i < dev.Messages.length; i++) {
-            const rawMsg = dev.Messages[i]
-            if (!rawMsg || !rawMsg.id || !rawMsg.chatJid || !rawMsg.msgId) continue
+          for (let i = 0; i < valid.length; i++) {
             if (everyNth(i, 100)) await yieldToMain()
-            const revived = reviveRawBuffers(JSON.parse(JSON.stringify(rawMsg)))
-            const cur = existingById.get(String(revived.id))
-            if (!cur) {
-              toIngest.push(revived)
-            } else if (!cur.raw?.message && revived.raw?.message) {
-              // Repair media messages restored previously without downloadable raw payload.
-              toIngest.push({ ...cur, raw: revived.raw })
+            const rawMsg = valid[i]
+            if (existing.has(String(rawMsg.id))) {
+              const cur = existingMedia.get(String(rawMsg.id))
+              if (cur && !cur.raw?.message && rawMsg.raw?.message) {
+                // Repair media messages restored previously without downloadable raw payload.
+                toIngest.push({ ...cur, raw: reviveRawBuffers(JSON.parse(JSON.stringify(rawMsg.raw))) })
+              }
+              continue
             }
+            toIngest.push(reviveRawBuffers(JSON.parse(JSON.stringify(rawMsg))))
           }
           if (toIngest.length) {
             await c.db.bulkIngest(toIngest)
@@ -853,7 +875,10 @@ class AccountManager {
     this.lastRestoreAttemptAt = Date.now()
     this.restoringDevices = true
     try {
-      const list = await fetchBackendDevices()
+      // The message backups are the bulk of this response and are only needed
+      // when a device has to be imported; leave them out otherwise.
+      let list = await fetchBackendDevices({ includeMessages: false })
+      if (list.some((dev) => !this.localRecordFor(dev))) list = await fetchBackendDevices()
       if (!list.length) {
         this.restoredDevices = true
         return
@@ -866,36 +891,9 @@ class AccountManager {
           const phone = String(dev.Phone || '').replace(/\D/g, '')
           const jid = jidNormalize(dev.Jid || '')
           const lid = jidNormalize(dev.Lid || '')
-          let exists = false
-          for (const r of this.records.values()) {
-            if (phone && r.phone && String(r.phone).replace(/\D/g, '') === phone) {
-              exists = true
-              break
-            }
-            if (jid && r.jid && jidNormalize(r.jid) === jid) {
-              exists = true
-              break
-            }
-            if (lid && r.lid && jidNormalize(r.lid) === lid) {
-              exists = true
-              break
-            }
-            if (dev.DeviceKey && this.deviceKeyFor(r) === dev.DeviceKey) {
-              exists = true
-              break
-            }
-          }
-          if (exists) {
-            if (Array.isArray(dev.Chats) && dev.Chats.length) {
-              const local = [...this.records.values()].find((r) => {
-                if (dev.DeviceKey && this.deviceKeyFor(r) === dev.DeviceKey) return true
-                if (phone && r.phone && String(r.phone).replace(/\D/g, '') === phone) return true
-                if (jid && r.jid && jidNormalize(r.jid) === jid) return true
-                if (lid && r.lid && jidNormalize(r.lid) === lid) return true
-                return false
-              })
-              if (local) await this.mergeBackendData(local.id, dev)
-            }
+          const local = this.localRecordFor(dev)
+          if (local) {
+            if (Array.isArray(dev.Chats) && dev.Chats.length) await this.mergeBackendData(local.id, dev)
             continue
           }
           const payload = {

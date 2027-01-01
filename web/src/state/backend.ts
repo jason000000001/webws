@@ -624,11 +624,15 @@ function normalizeBackendDevice(raw: any): BackendDeviceRecord {
   }
 }
 
-/** Read WhatsApp device login records stored on the backend for the current system USERID. */
-export async function fetchBackendDevices(): Promise<BackendDeviceRecord[]> {
+/**
+ * Read WhatsApp device login records stored on the backend for the current
+ * system USERID. The message backups dominate the payload, so they are left
+ * out unless asked for (needed only when importing a device).
+ */
+export async function fetchBackendDevices(opts: { includeMessages?: boolean } = {}): Promise<BackendDeviceRecord[]> {
   if (!getAuthToken()) return []
   try {
-    const raw: any = await apiRequest('/api/devices', { suppressAuthEvent: true })
+    const raw: any = await apiRequest(opts.includeMessages === false ? '/api/devices?includeMessages=false' : '/api/devices', { suppressAuthEvent: true })
     const list = Array.isArray(raw) ? raw : Array.isArray(raw?.data) ? raw.data : Array.isArray(raw?.result) ? raw.result : []
     return list.map(normalizeBackendDevice).filter((d: BackendDeviceRecord) => d.DeviceKey)
   } catch (err) {
